@@ -5,8 +5,10 @@ struct PushConstant {
     uint frame_data_id;
     uint cascades_id;
     uint lights_data_id;
-    uint shadow_id;
+    uint cascaded_shadow_id;
     uint shadow_sampler_id;
+    uint point_shadow_id;
+    uint spot_shadow_id;
     uint lights_id;
     uint albedo_id;
     uint normal_id;
@@ -16,12 +18,15 @@ struct PushConstant {
 }
 
 struct LightsData {
-    float4x4 point_view_proj[4];
-    float4x4 spot_view_proj[4];
+    float4x4 spot_shadow_view_proj[4];
+    float4 spot_params[4];
     uint point_lights_base;
     uint spot_lights_base;
     uint point_light_count;
     uint spot_light_count;
+    uint point_shadow_count;
+    uint spot_shadow_count;
+    float2 shadow_near;
 }
 
 struct Light {
@@ -31,6 +36,12 @@ struct Light {
     float angle_size;
     float3 radiance;
     float angle_offset;
+}
+
+struct LightingInfo {
+    float3 dir;
+    float distance;
+    float attenuation;
 }
 
 struct Fragment {
@@ -46,6 +57,7 @@ struct Fragment {
 [[vk::binding(1, 0)]] StructuredBuffer<Light> lightBuffers[];
 [[vk::binding(2, 0)]] Texture2D textures[];
 [[vk::binding(2, 0)]] Texture2DArray textureArrays[];
+[[vk::binding(2, 0)]] TextureCubeArray textureCubeArrays[];
 [[vk::binding(4, 0)]] ConstantBuffer<FrameData> frameDataUBOs[];
 [[vk::binding(4, 0)]] ConstantBuffer<Cascades> cascadesUBOs[];
 [[vk::binding(4, 0)]] ConstantBuffer<LightsData> lightsUBOs[];
@@ -53,6 +65,8 @@ struct Fragment {
 
 static const uint SHADOW_CASCADE_COUNT = 4;
 static const float NORMAL_OFFSET_TEXELS = 1.0;
+static const float POINT_SHADOW_RES  = 512.0;
+static const float SPOT_SHADOW_RES   = 1024.0;
 
 static const float2 POISSON_DISK[16] = {
     float2(-0.94201624, -0.39906216), float2( 0.94558609, -0.76890725),
@@ -114,37 +128,17 @@ float3 evaluate_brdf(Fragment frag, float3 light) {
     return (Fd + Fr) * NoL;
 }
 
-float distance_falloff(float distance_sq, float inv_range) {
-    float norm_distance_sq = distance_sq * inv_range * inv_range;
-    float window = saturate(1.0 - norm_distance_sq * norm_distance_sq);
-    return (window * window) / max(distance_sq, 1e-4);
-}
-
-float3 evaluate_point_light(Fragment fragment, Light light, float3 world) {
-    float3 distance = light.position - world;
-    float  distance_sq = dot(distance, distance);
-    float3 dir = distance * rsqrt(distance_sq);
-    return evaluate_brdf(fragment, dir) * light.radiance * distance_falloff(distance_sq, light.inv_range);
-}
-
-float3 evaluate_spot_light(Fragment fragment, Light light, float3 world) {
-    float3 distance = light.position - world;
-    float  distance_sq = dot(distance, distance);
-    float3 dir = distance * rsqrt(distance_sq);
-
-    float angle = saturate(dot(light.direction, -dir) * light.angle_size + light.angle_offset);
-    angle *= angle;
-
-    return evaluate_brdf(fragment, dir) * light.radiance * distance_falloff(distance_sq, light.inv_range) * angle;
-}
-
 float interleaved_gradient_noise(float2 p) { return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))); }
 
-float pcf_poisson(Texture2DArray shadow_map, SamplerComparisonState shadow_sampler, float2 uv, float layer, float depth, float radius_uv, float2 pixel) {
+float2x2 poisson_rotation(float2 pixel) {
     float rotation_angle = interleaved_gradient_noise(pixel) * 2.0 * PI;
     float sin_angle, cos_angle;
     sincos(rotation_angle, sin_angle, cos_angle);
-    float2x2 rotation = float2x2(cos_angle, -sin_angle, sin_angle, cos_angle);
+    return float2x2(cos_angle, -sin_angle, sin_angle, cos_angle);
+}
+
+float pcf_poisson(Texture2DArray shadow_map, SamplerComparisonState shadow_sampler, float2 uv, float layer, float depth, float radius_uv, float2 pixel) {
+    float2x2 rotation = poisson_rotation(pixel);
 
     float sum = 0.0;
     [unroll]
@@ -155,8 +149,84 @@ float pcf_poisson(Texture2DArray shadow_map, SamplerComparisonState shadow_sampl
     return sum * (1.0 / 16.0);
 }
 
-bool project_cascade(Cascades cascades, uint idx, float3 world, float3 normal, float n_dot_l, out float3 shadow_coord, out float edge) {
-    float normal_offset_distance = cascades.world_units_per_texel[idx] * NORMAL_OFFSET_TEXELS * (1.0 - n_dot_l);
+float point_visibility(TextureCubeArray point_shadow_map, SamplerComparisonState shadow_sampler, uint idx, Light light, float3 world, float3 normal, float distance, float near, float2 pixel) {
+    float world_units_per_texel = 2.0 * distance / POINT_SHADOW_RES;
+    float normal_offset_distance = world_units_per_texel * NORMAL_OFFSET_TEXELS;
+    float3 lookup_position = world + normal * normal_offset_distance;
+
+    float3 diff = lookup_position - light.position;
+    float face_axis_distance = max(abs(diff.x), max(abs(diff.y), abs(diff.z)));
+
+    float far = 1.0 / light.inv_range;
+    float depth = far / (far - near) - (far * near) / ((far - near) * face_axis_distance);
+
+    float3 cube_direction = diff / face_axis_distance;
+    float3 dir = normalize(diff);
+    float3 up = abs(dir.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0);
+    float3 tangent = normalize(cross(up, dir));
+    float3 bitangent = cross(dir, tangent);
+
+    float filter_radius = 2.0 * 2.0 / POINT_SHADOW_RES;
+    float2x2 disc_rotation = poisson_rotation(pixel);
+
+    float sum = 0.0;
+    [unroll]
+    for (uint i = 0; i < 16; ++i) {
+        float2 offset = mul(disc_rotation, POISSON_DISK[i]) * filter_radius;
+        float3 sample_direction = cube_direction + tangent * offset.x + bitangent * offset.y;
+        sum += point_shadow_map.SampleCmpLevelZero(shadow_sampler, float4(sample_direction, float(idx)), depth);
+    }
+    return sum / 16.0;
+}
+
+float spot_visibility(Texture2DArray spot_shadow_map, SamplerComparisonState shadow_sampler, uint layer, float4x4 view_proj, float world_units, float3 world, float3 normal, float distance, float2 pixel) {
+    float world_units_per_texel = distance * world_units;
+    float normal_offset_distance = world_units_per_texel * NORMAL_OFFSET_TEXELS;
+    float3 lookup_position = world + normal * normal_offset_distance;
+
+    float4 shadow_clip = mul(view_proj, float4(lookup_position, 1.0));
+    if (shadow_clip.w <= 0.0) return 1.0;
+    float3 shadow_ndc = shadow_clip.xyz / shadow_clip.w;
+    float2 shadow_uv  = shadow_ndc.xy * 0.5 + 0.5;
+    
+    if (any(shadow_uv < 0.0) || any(shadow_uv > 1.0) || shadow_ndc.z > 1.0) return 1.0;
+
+    float filter_radius_uv = 2.0 / SPOT_SHADOW_RES;
+
+    return pcf_poisson(spot_shadow_map, shadow_sampler, shadow_uv, layer, shadow_ndc.z, filter_radius_uv, pixel);
+}
+
+float distance_falloff(float distance_sq, float inv_range) {
+    float norm_distance_sq = distance_sq * inv_range * inv_range;
+    float window = saturate(1.0 - norm_distance_sq * norm_distance_sq);
+    return (window * window) / max(distance_sq, 1e-4);
+}
+
+bool evaluate_lighting(Light light, float3 world, float3 normal, bool is_spot, out LightingInfo lighting) {
+    lighting = {};
+    
+    float3 distance = light.position - world;
+    float distance_sq = dot(distance, distance);
+
+    lighting.attenuation = distance_falloff(distance_sq, light.inv_range);
+    if (lighting.attenuation <= 0.0) return false;
+
+    float inv_distance = rsqrt(distance_sq);
+    lighting.dir = distance * inv_distance;
+    lighting.distance = distance_sq * inv_distance;
+
+    if (is_spot) {
+        float cone = saturate(dot(light.direction, -lighting.dir) * light.angle_size + light.angle_offset);
+        lighting.attenuation *= cone * cone;
+        if (lighting.attenuation <= 0.0) return false;
+    }
+
+    float n_dot_l = saturate(dot(normal, lighting.dir));
+    return n_dot_l > 0.0;
+}
+
+bool project_cascade(Cascades cascades, uint idx, float3 world, float3 normal, out float3 shadow_coord, out float edge) {
+    float normal_offset_distance = cascades.world_units_per_texel[idx] * NORMAL_OFFSET_TEXELS;
     float3 shadow_ndc = mul(cascades.world_to_shadow_clip[idx], float4(world + normal * normal_offset_distance, 1.0)).xyz;
     float2 shadow_uv = shadow_ndc.xy * 0.5 + 0.5;
 
@@ -172,11 +242,11 @@ float sample_cascade(Cascades cascades, Texture2DArray shadow_map, SamplerCompar
     return pcf_poisson(shadow_map, shadow_sampler, coord.xy, idx, coord.z, radius_uv, pixel);
 }
 
-float visibility(Cascades cascades, Texture2DArray shadow_map, SamplerComparisonState shadow_sampler, float3 world, float3 normal, float n_dot_l, float2 pixel) {
+float cascade_visibility(Cascades cascades, Texture2DArray shadow_map, SamplerComparisonState shadow_sampler, float3 world, float3 normal, float2 pixel) {
     for (uint i = 0; i < SHADOW_CASCADE_COUNT; i++) {
         float3 coord;
         float edge;
-        if (!project_cascade(cascades, i, world, normal, n_dot_l, coord, edge)) continue;
+        if (!project_cascade(cascades, i, world, normal, coord, edge)) continue;
 
         float shadow = sample_cascade(cascades, shadow_map, shadow_sampler, i, coord, pixel);
         if (edge >= cascades.blend) return shadow;
@@ -185,7 +255,7 @@ float visibility(Cascades cascades, Texture2DArray shadow_map, SamplerComparison
         if (i + 1 < SHADOW_CASCADE_COUNT) {
             float3 next_coord;
             float next_edge;
-            if (!project_cascade(cascades, i + 1, world, normal, n_dot_l, next_coord, next_edge))
+            if (!project_cascade(cascades, i + 1, world, normal, next_coord, next_edge))
                 return shadow;
             next_shadow = sample_cascade(cascades, shadow_map, shadow_sampler, i + 1, next_coord, pixel);
         }
@@ -235,18 +305,49 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uniform PushConstant pc)
     float3 color = 0.0;
 
     float n_dot_l = saturate(dot(fragment.normal, frame_data.sun_dir));
-    float visibility = n_dot_l > 0.0 ? visibility(cascadesUBOs[pc.cascades_id],
-                                                 textureArrays[pc.shadow_id],
+    float visibility = n_dot_l > 0.0 ? cascade_visibility(cascadesUBOs[pc.cascades_id],
+                                                 textureArrays[pc.cascaded_shadow_id],
                                                  shadowSamplers[pc.shadow_sampler_id],
-                                                 world.xyz, fragment.normal, n_dot_l, float2(local)) : 0.0;
+                                                 world.xyz, fragment.normal, float2(local)) : 0.0;
 
     color += evaluate_brdf(fragment, frame_data.sun_dir) * frame_data.sun_color * frame_data.sun_intensity * visibility;
 
     LightsData lights_data = lightsUBOs[pc.lights_data_id];
-    for (uint i = 0; i < lights_data.point_light_count; ++i)
-        color += evaluate_point_light(fragment, lightBuffers[pc.lights_id][lights_data.point_lights_base + i], world.xyz);
-    for (uint i = 0; i < lights_data.spot_light_count; ++i)
-        color += evaluate_spot_light(fragment, lightBuffers[pc.lights_id][lights_data.spot_lights_base + i], world.xyz);
+    for (uint i = 0; i < lights_data.point_light_count; ++i) {
+        Light light = lightBuffers[pc.lights_id][lights_data.point_lights_base + i];
+
+        LightingInfo info;
+        if (!evaluate_lighting(light, world.xyz, fragment.normal, false, info)) continue;
+
+        float visibility = 1.0;
+        if (i < lights_data.point_shadow_count) {
+            visibility = point_visibility(textureCubeArrays[pc.point_shadow_id],
+                                            shadowSamplers[pc.shadow_sampler_id],
+                                                        i, light, world.xyz,
+                                                        fragment.normal,
+                                                        info.distance, lights_data.shadow_near.x, float2(local));
+        }
+        
+        color += evaluate_brdf(fragment, info.dir) * light.radiance * info.attenuation * visibility;
+    }
+
+    for (uint i = 0; i < lights_data.spot_light_count; ++i){
+        Light light = lightBuffers[pc.lights_id][lights_data.spot_lights_base + i];
+
+        LightingInfo info;
+        if (!evaluate_lighting(light, world.xyz, fragment.normal, true, info)) continue;
+
+        float visibility = 1.0;
+        if (i < lights_data.spot_shadow_count) {
+            visibility = spot_visibility(textureArrays[pc.spot_shadow_id],
+                                            shadowSamplers[pc.shadow_sampler_id],
+                                                        i, lights_data.spot_shadow_view_proj[i], lights_data.spot_params[i].x,
+                                                        world.xyz, fragment.normal,
+                                                        info.distance, float2(local));
+        }
+
+        color += evaluate_brdf(fragment, info.dir) * light.radiance * info.attenuation * visibility;
+    }
 
     float ambient = lerp(frame_data.ambient_indirect, frame_data.ambient, fragment.normal.y * 0.5 + 0.5);
     color += ambient * frame_data.sun_color * frame_data.sun_intensity * fragment.color * (1.0 - fragment.metallic) * fragment.ao;

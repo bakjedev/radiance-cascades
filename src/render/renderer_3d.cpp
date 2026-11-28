@@ -26,8 +26,7 @@ namespace {
   };
 
   struct ShadowPushConstant {
-    uint32_t cascade;
-    uint32_t cascades_id;
+    glm::mat4 view_proj;
     uint32_t geometries_id;
   };
 
@@ -36,8 +35,10 @@ namespace {
     uint32_t frame_data_id;
     uint32_t cascades_id;
     uint32_t lights_data_id;
-    uint32_t shadow_id;
+    uint32_t cascaded_shadow_id;
     uint32_t shadow_sampler_id;
+    uint32_t point_shadow_id;
+    uint32_t spot_shadow_id;
     uint32_t lights_id;
     uint32_t albedo_id;
     uint32_t normal_id;
@@ -58,7 +59,9 @@ namespace {
     PBRTexture,
     EmissiveTexture,
     DepthTexture,
-    ShadowTexture,
+    CascadedShadowArrayTexture,
+    PointShadowArrayTexture,
+    SpotShadowArrayTexture,
     CompositeTexture,
     Textures,
   };
@@ -70,7 +73,7 @@ namespace {
     PrimitiveBuffer,
     CountBuffer,
     IndirectBuffer,
-    FilterBuffer,
+    FilterBuffers,
   };
 
   enum SamplerDescriptors {
@@ -89,16 +92,25 @@ namespace {
     LightsDataUBO = CascadedShadowsUBO + Renderer3D::frames_in_flight,
   };
 
-  enum Filters {
-    RasterFilter = 0,
-    ShadowCascadeFilter,
-  };
-
   namespace CullFlags {
     constexpr uint32_t None = 0;
     constexpr uint32_t Frustum = 1U << 0;
     constexpr uint32_t Near = 1U << 1;
   } // namespace CullFlags
+
+  struct CubeFace {
+    glm::vec3 forward;
+    glm::vec3 up;
+  };
+
+  constexpr std::array<CubeFace, 6> cube_faces = {{
+      {{1, 0, 0}, {0, -1, 0}},
+      {{-1, 0, 0}, {0, -1, 0}},
+      {{0, 1, 0}, {0, 0, 1}},
+      {{0, -1, 0}, {0, 0, -1}},
+      {{0, 0, 1}, {0, -1, 0}},
+      {{0, 0, -1}, {0, -1, 0}},
+  }};
 } // namespace
 
 Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(create_info)
@@ -106,23 +118,24 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
   constexpr auto indirect_size = sizeof(vk::DrawIndexedIndirectCommand) * max_geometries;
   indirect_buffer_.emplace(
       device_.get_allocator(), device_.get(),
-      BufferDesc{.size = indirect_size * filter_count,
+      BufferDesc{.size = indirect_size * FilterLayout::Count,
                  .usage = vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eStorageBuffer,
                  .memory_usage = VMA_MEMORY_USAGE_AUTO,
                  .debug_name = "Indirect buffer"});
 
-  indirect_id = context_.import_buffer({.size = indirect_size * filter_count, .state = fwrk::PhysicalState::Undefined},
-                                       indirect_buffer_->buffer());
+  indirect_id =
+      context_.import_buffer({.size = indirect_size * FilterLayout::Count, .state = fwrk::PhysicalState::Undefined},
+                             indirect_buffer_->buffer());
 
   count_buffer.emplace(
       device_.get_allocator(), device_.get(),
-      BufferDesc{.size = sizeof(uint32_t) * filter_count,
+      BufferDesc{.size = sizeof(uint32_t) * FilterLayout::Count,
                  .usage = vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eStorageBuffer |
                           vk::BufferUsageFlagBits::eTransferDst,
                  .memory_usage = VMA_MEMORY_USAGE_AUTO,
                  .debug_name = "Count buffer"});
   count_id = context_.import_buffer(
-      fwrk::BufferImportInfo{.size = sizeof(uint32_t) * filter_count, .state = fwrk::PhysicalState::Undefined},
+      fwrk::BufferImportInfo{.size = sizeof(uint32_t) * FilterLayout::Count, .state = fwrk::PhysicalState::Undefined},
       count_buffer->buffer());
 
   constexpr auto geometries_size = sizeof(Geometry) * max_geometries;
@@ -142,8 +155,9 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
                                                    VMA_ALLOCATION_CREATE_MAPPED_BIT,
                                     .debug_name = "Lights buffer"});
 
+  constexpr auto filters_size = sizeof(CullFilter) * FilterLayout::Count;
   filter_buffer_.emplace(device_.get_allocator(), device_.get(),
-                         BufferDesc{.size = sizeof(CullFilter) * filter_count,
+                         BufferDesc{.size = filters_size * frames_in_flight,
                                     .usage = vk::BufferUsageFlagBits::eStorageBuffer,
                                     .memory_usage = VMA_MEMORY_USAGE_AUTO,
                                     .alloc_flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
@@ -167,23 +181,7 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
           .set_allocate_flags(VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT)
           .set_debug_name("UBOs"));
 
-  cascaded_shadow_image_.emplace(
-      device_.get_allocator(), device_.get(),
-      ImageDesc{}
-          .set_format(vk::Format::eD32Sfloat)
-          .set_extent(CascadedShadows::Resolution, CascadedShadows::Resolution)
-          .set_layers(CascadedShadows::Count)
-          .set_usage(vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled)
-          .set_debug_name("Cascaded Shadow Image"));
-  cascaded_shadow_view_ = cascaded_shadow_image_->create_image_view(device_.get(), vk::ImageAspectFlagBits::eDepth,
-                                                                    vk::ImageViewType::e2DArray);
-  cascaded_shadow_id_ = context_.import_image({.type = VK_IMAGE_TYPE_2D,
-                                               .size = {CascadedShadows::Resolution, CascadedShadows::Resolution, 1},
-                                               .format = VK_FORMAT_D32_SFLOAT,
-                                               .mip_count = 1,
-                                               .layer_count = CascadedShadows::Count,
-                                               .state = fwrk::PhysicalState::Undefined},
-                                              cascaded_shadow_image_->image(), "Shadow Image");
+  create_shadow_images();
 
   vk::SamplerCreateInfo sampler_info{};
   sampler_info.setAddressModeU(vk::SamplerAddressMode::eClampToBorder);
@@ -366,7 +364,6 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
 
   writer.add_buffer(1, IndirectBuffer, vk::DescriptorType::eStorageBuffer, indirect_buffer_->buffer())
       .add_buffer(1, CountBuffer, vk::DescriptorType::eStorageBuffer, count_buffer->buffer())
-      .add_buffer(1, FilterBuffer, vk::DescriptorType::eStorageBuffer, filter_buffer_->buffer())
       .add_buffer(1, LightsBuffer, vk::DescriptorType::eStorageBuffer, lights_buffer_->buffer())
       .add_image(3, DefaultSampler, vk::DescriptorType::eSampler, nullptr, vk::ImageLayout::eUndefined, sampler_.get())
       .add_image(3, ShadowSampler, vk::DescriptorType::eSampler, nullptr, vk::ImageLayout::eUndefined,
@@ -385,6 +382,9 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
 
     writer.add_buffer(1, GeometriesBuffer + i, vk::DescriptorType::eStorageBuffer, geometries_buffer_->buffer(),
                       geometries_size * i, geometries_size);
+
+    writer.add_buffer(1, FilterBuffers + i, vk::DescriptorType::eStorageBuffer, filter_buffer_->buffer(),
+                      filters_size * i, filters_size);
   }
 
   writer.update(device_.get(), bindless_descriptor_set_);
@@ -395,26 +395,25 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
   frame_data_.ambient = 0.15f;
   frame_data_.ambient_indirect = 0.03f;
 
-  for (uint32_t i = 0; i < filter_count; i++) {
+  for (uint32_t i = 0; i < frames_in_flight; i++) {
     auto* filter_mapping =
-        reinterpret_cast<CullFilter*>(filter_buffer_->get_mapped_data<std::byte>() + sizeof(CullFilter) * i);
-    filter_mapping->base = max_geometries * i;
+        reinterpret_cast<CullFilter*>(filter_buffer_->get_mapped_data<std::byte>()) + FilterLayout::Count * i;
 
-    switch (i) {
-      case RasterFilter: {
-        filter_mapping->cull_flags = CullFlags::Frustum | CullFlags::Near;
-        break;
-      }
-      case ShadowCascadeFilter:
-      case ShadowCascadeFilter + 1:
-      case ShadowCascadeFilter + 2:
-      case ShadowCascadeFilter + 3: {
-        filter_mapping->exclude_mask = GeometryFlags::Masked | GeometryFlags::Blend | GeometryFlags::NoShadow;
-        filter_mapping->cull_flags = CullFlags::Frustum;
-        break;
-      }
-      default:
-        break;
+    for (uint32_t j = 0; j < FilterLayout::Count; j++) {
+      filter_mapping[j] = CullFilter{};
+      filter_mapping[j].base = max_geometries * j;
+    }
+
+    filter_mapping[FilterLayout::Raster].cull_flags = CullFlags::Frustum | CullFlags::Near;
+
+    constexpr uint32_t shadow_exclude = GeometryFlags::Masked | GeometryFlags::Blend | GeometryFlags::NoShadow;
+    for (uint32_t k = 0; k < CascadedShadows::Count; k++) {
+      filter_mapping[FilterLayout::cascade(k)].exclude_mask = shadow_exclude;
+      filter_mapping[FilterLayout::cascade(k)].cull_flags = CullFlags::Frustum;
+    }
+    for (uint32_t l = FilterLayout::PointShadowBase; l < FilterLayout::Count; l++) {
+      filter_mapping[l].exclude_mask = shadow_exclude;
+      filter_mapping[l].cull_flags = CullFlags::Frustum | CullFlags::Near;
     }
   }
 }
@@ -641,17 +640,32 @@ void Renderer3D::compile()
           {.resource = {.id = depth_id_}, .load_op = fwrk::LoadOp::Clear, .store_op = fwrk::StoreOp::Store})
       .set_execute([this](vk::CommandBuffer cmd) { raster_pass(cmd); });
 
-  for (uint32_t i = 0; i < CascadedShadows::Count; i++) {
-    graph.add_graphics_pass(std::format("Shadow Cascade {}", i))
-        .set_indirect_buffer_input({.resource = {.id = count_id}})
-        .set_indirect_buffer_input({.resource = {.id = indirect_id}})
-        .set_depth_attachment({.resource = {.id = cascaded_shadow_id_},
-                               .load_op = fwrk::LoadOp::Clear,
-                               .store_op = fwrk::StoreOp::Store,
-                               .clear_value = {1.0f},
-                               .base_layer = i})
-        .set_execute([this, i](vk::CommandBuffer cmd) { shadow_pass(cmd, i); });
-  }
+  graph.add_graphics_pass("Cascaded shadows")
+      .set_indirect_buffer_input({.resource = {.id = count_id}})
+      .set_indirect_buffer_input({.resource = {.id = indirect_id}})
+      .set_depth_attachment({.resource = {.id = cascaded_shadow_id_},
+                             .load_op = fwrk::LoadOp::Clear,
+                             .store_op = fwrk::StoreOp::Store,
+                             .clear_value = {1.0f},
+                             .barrier_level_count = vk::RemainingArrayLayers})
+      .set_should_render(false) // begin and rendering manually
+      .set_execute([this](vk::CommandBuffer cmd) { cascaded_shadow_pass(cmd); });
+
+  graph.add_graphics_pass("Punctual shadows")
+      .set_indirect_buffer_input({.resource = {.id = count_id}})
+      .set_indirect_buffer_input({.resource = {.id = indirect_id}})
+      .set_depth_attachment({.resource = {.id = point_shadow_id_},
+                             .load_op = fwrk::LoadOp::Clear,
+                             .store_op = fwrk::StoreOp::Store,
+                             .clear_value = {1.0f},
+                             .barrier_level_count = vk::RemainingArrayLayers})
+      .set_depth_attachment({.resource = {.id = spot_shadow_id_},
+                             .load_op = fwrk::LoadOp::Clear,
+                             .store_op = fwrk::StoreOp::Store,
+                             .clear_value = {1.0f},
+                             .barrier_level_count = vk::RemainingArrayLayers})
+      .set_should_render(false) // begin and rendering manually
+      .set_execute([this](vk::CommandBuffer cmd) { shadow_pass(cmd); });
 
   graph.add_compute_pass("Composite")
       .set_image_read({.resource = {.id = albedo_id_}})
@@ -660,6 +674,8 @@ void Renderer3D::compile()
       .set_image_read({.resource = {.id = emissive_id_}})
       .set_image_read({.resource = {.id = depth_id_}})
       .set_image_read({.resource = {.id = cascaded_shadow_id_}})
+      .set_image_read({.resource = {.id = point_shadow_id_}})
+      .set_image_read({.resource = {.id = spot_shadow_id_}})
       .set_storage_image_write({.resource = {.id = composite_id_}})
       .set_execute([this](vk::CommandBuffer cmd) { composite_pass(cmd); });
 
@@ -690,7 +706,7 @@ void Renderer3D::imgui_pass(vk::CommandBuffer cmd) const
 
 void Renderer3D::clear_count_pass(vk::CommandBuffer cmd) const
 {
-  cmd.fillBuffer(count_buffer->buffer(), 0, sizeof(uint32_t) * filter_count, 0);
+  cmd.fillBuffer(count_buffer->buffer(), 0, sizeof(uint32_t) * FilterLayout::Count, 0);
 }
 
 void Renderer3D::cull_pass(vk::CommandBuffer cmd) const
@@ -703,14 +719,14 @@ void Renderer3D::cull_pass(vk::CommandBuffer cmd) const
                                        .geometries_id = GeometriesBuffer + current_frame_,
                                        .primitive_id = PrimitiveBuffer,
                                        .count_id = CountBuffer,
-                                       .filter_id = FilterBuffer,
+                                       .filter_id = FilterBuffers + current_frame_,
                                        .geometries_count = geometries_count_};
 
   cmd.pushConstants(cull_pipeline_layout_.get(), vk::ShaderStageFlagBits::eCompute, 0, sizeof(CullPushConstant),
                     &push_constant);
 
   const uint32_t gx = (geometries_count_ + 255) / 256;
-  constexpr uint32_t gy = filter_count;
+  constexpr uint32_t gy = FilterLayout::Count;
   cmd.dispatch(gx, gy, 1);
 }
 
@@ -744,12 +760,10 @@ void Renderer3D::raster_pass(vk::CommandBuffer cmd) const
   cmd.bindVertexBuffers(0, 1, &vertex_buffer, &offset);
   cmd.bindIndexBuffer(index_buffer, offset, vk::IndexType::eUint32);
 
-  constexpr auto stride = sizeof(vk::DrawIndexedIndirectCommand);
-  cmd.drawIndexedIndirectCount(indirect_buffer_->buffer(), max_geometries * stride * RasterFilter,
-                               count_buffer->buffer(), sizeof(uint32_t) * RasterFilter, geometries_count_, stride);
+  draw_geometry(cmd, FilterLayout::Raster);
 }
 
-void Renderer3D::shadow_pass(vk::CommandBuffer cmd, const uint32_t cascade) const
+void Renderer3D::cascaded_shadow_pass(vk::CommandBuffer cmd) const
 {
   cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, shadow_pipeline_.get());
   cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, shadow_pipeline_layout_.get(), 0, 1,
@@ -763,27 +777,94 @@ void Renderer3D::shadow_pass(vk::CommandBuffer cmd, const uint32_t cascade) cons
                                vk::Extent2D{CascadedShadows::Resolution, CascadedShadows::Resolution}};
   cmd.setScissor(0, 1, &scissor);
 
-  const float filter_texels = cascades_.filter_radius_per_texel[static_cast<int>(cascade)];
-  cmd.setDepthBias(0.0f, (filter_texels + 2.0f) / static_cast<float>(CascadedShadows::Resolution),
-                   filter_texels + 1.0f);
+  vk::RenderingAttachmentInfo attachment_info{};
+  attachment_info.setImageLayout(vk::ImageLayout::eDepthStencilAttachmentOptimal);
+  attachment_info.setLoadOp(vk::AttachmentLoadOp::eClear);
+  attachment_info.setStoreOp(vk::AttachmentStoreOp::eStore);
+  attachment_info.setClearValue({1.0f});
 
-  const ShadowPushConstant push_constant{.cascade = cascade,
-                                         .cascades_id = CascadedShadowsUBO + current_frame_,
-                                         .geometries_id = GeometriesBuffer + current_frame_};
+  vk::RenderingInfo rendering_info{};
+  rendering_info.setRenderArea({{0, 0}, {CascadedShadows::Resolution, CascadedShadows::Resolution}});
+  rendering_info.setLayerCount(1);
+  rendering_info.setPDepthAttachment(&attachment_info);
 
-  cmd.pushConstants(shadow_pipeline_layout_.get(), vk::ShaderStageFlagBits::eVertex, 0, sizeof(ShadowPushConstant),
-                    &push_constant);
+  for (uint32_t i = 0; i < CascadedShadows::Count; i++) {
+    attachment_info.setImageView(cascaded_shadow_views_[i].get());
+    cmd.beginRendering(&rendering_info);
 
-  constexpr VkDeviceSize offset = 0;
-  const auto vertex_buffer = vertex_buffer_->buffer();
-  const auto index_buffer = index_buffer_->buffer();
-  cmd.bindVertexBuffers(0, 1, &vertex_buffer, &offset);
-  cmd.bindIndexBuffer(index_buffer, offset, vk::IndexType::eUint32);
+    const float filter_texels = cascades_.filter_radius_per_texel[static_cast<int>(i)];
+    cmd.setDepthBias(0.0f, (filter_texels + 2.0f) / static_cast<float>(CascadedShadows::Resolution),
+                     filter_texels + 1.0f);
 
-  constexpr auto stride = sizeof(vk::DrawIndexedIndirectCommand);
-  cmd.drawIndexedIndirectCount(indirect_buffer_->buffer(), max_geometries * stride * (ShadowCascadeFilter + cascade),
-                               count_buffer->buffer(), sizeof(uint32_t) * (ShadowCascadeFilter + cascade),
-                               geometries_count_, stride);
+    const ShadowPushConstant push_constant{.view_proj = cascades_.world_to_shadow_clip[i],
+                                           .geometries_id = GeometriesBuffer + current_frame_};
+
+    cmd.pushConstants(shadow_pipeline_layout_.get(), vk::ShaderStageFlagBits::eVertex, 0, sizeof(ShadowPushConstant),
+                      &push_constant);
+
+    draw_geometry(cmd, FilterLayout::cascade(i));
+    cmd.endRendering();
+  }
+}
+
+void Renderer3D::shadow_pass(vk::CommandBuffer cmd) const
+{
+  cmd.setDepthBias(0.0f, 0.0f, 3.0f);
+
+  vk::RenderingAttachmentInfo attachment_info{};
+  attachment_info.setImageLayout(vk::ImageLayout::eDepthStencilAttachmentOptimal);
+  attachment_info.setLoadOp(vk::AttachmentLoadOp::eClear);
+  attachment_info.setStoreOp(vk::AttachmentStoreOp::eStore);
+  attachment_info.setClearValue({1.0f});
+
+  vk::RenderingInfo rendering_info{};
+  rendering_info.setRenderArea({{0, 0}, {point_shadow_resolution, point_shadow_resolution}});
+  rendering_info.setLayerCount(1);
+  rendering_info.setPDepthAttachment(&attachment_info);
+
+  vk::Viewport viewport{
+      0.0f, 0.0f, static_cast<float>(point_shadow_resolution), static_cast<float>(point_shadow_resolution), 0.0f, 1.0f};
+  vk::Rect2D scissor{vk::Offset2D{0, 0}, vk::Extent2D{point_shadow_resolution, point_shadow_resolution}};
+  cmd.setViewport(0, 1, &viewport);
+  cmd.setScissor(0, 1, &scissor);
+
+  for (uint32_t i = 0; i < point_shadow_count_; i++) {
+    for (uint32_t j = 0; j < 6; j++) {
+      attachment_info.setImageView(point_shadow_views_[i * 6 + j].get());
+      cmd.beginRendering(&rendering_info);
+
+      const ShadowPushConstant push_constant{.view_proj = point_shadow_view_projs_[i][j],
+                                             .geometries_id = GeometriesBuffer + current_frame_};
+
+      cmd.pushConstants(shadow_pipeline_layout_.get(), vk::ShaderStageFlagBits::eVertex, 0, sizeof(ShadowPushConstant),
+                        &push_constant);
+
+      draw_geometry(cmd, FilterLayout::point_face(i, j));
+
+      cmd.endRendering();
+    }
+  }
+
+  viewport.width = viewport.height = static_cast<float>(spot_shadow_resolution);
+  scissor.extent = vk::Extent2D{spot_shadow_resolution, spot_shadow_resolution};
+  cmd.setViewport(0, 1, &viewport);
+  cmd.setScissor(0, 1, &scissor);
+
+  rendering_info.setRenderArea({{0, 0}, {spot_shadow_resolution, spot_shadow_resolution}});
+  for (uint32_t i = 0; i < spot_shadow_count_; i++) {
+    attachment_info.setImageView(spot_shadow_views_[i].get());
+    cmd.beginRendering(&rendering_info);
+
+    const ShadowPushConstant push_constant{.view_proj = lights_data_.spot_shadow_view_proj[i],
+                                           .geometries_id = GeometriesBuffer + current_frame_};
+
+    cmd.pushConstants(shadow_pipeline_layout_.get(), vk::ShaderStageFlagBits::eVertex, 0, sizeof(ShadowPushConstant),
+                      &push_constant);
+
+    draw_geometry(cmd, FilterLayout::spot(i));
+
+    cmd.endRendering();
+  }
 }
 
 void Renderer3D::composite_pass(vk::CommandBuffer cmd) const
@@ -796,8 +877,10 @@ void Renderer3D::composite_pass(vk::CommandBuffer cmd) const
                                             .frame_data_id = FrameDataUBO + current_frame_,
                                             .cascades_id = CascadedShadowsUBO + current_frame_,
                                             .lights_data_id = LightsDataUBO + current_frame_,
-                                            .shadow_id = ShadowTexture,
+                                            .cascaded_shadow_id = CascadedShadowArrayTexture,
                                             .shadow_sampler_id = ShadowSampler,
+                                            .point_shadow_id = PointShadowArrayTexture,
+                                            .spot_shadow_id = SpotShadowArrayTexture,
                                             .lights_id = LightsBuffer,
                                             .albedo_id = AlbedoTexture,
                                             .normal_id = NormalTexture,
@@ -961,6 +1044,8 @@ void Renderer3D::upload_lights()
   const auto point_count = static_cast<uint32_t>(std::min<size_t>(point_lights_.size(), max_point_lights));
   const auto spot_count = static_cast<uint32_t>(std::min<size_t>(spot_lights_.size(), max_spot_lights));
 
+  update_light_shadows(point_count, spot_count);
+
   std::memcpy(lights_mapping, point_lights_.data(), point_count * sizeof(Light));
   std::memcpy(lights_mapping + max_point_lights, spot_lights_.data(), spot_count * sizeof(Light));
 
@@ -971,6 +1056,9 @@ void Renderer3D::upload_lights()
   lights_data_.spot_light_count = spot_count;
   lights_data_.point_lights_base = max_lights * current_frame_;
   lights_data_.spot_lights_base = max_lights * current_frame_ + max_point_lights;
+  lights_data_.point_shadow_count = point_shadow_count_;
+  lights_data_.spot_shadow_count = spot_shadow_count_;
+  lights_data_.shadow_near = glm::vec2(0.01f, 0.0f);
 
   std::memcpy(
       ubo_buffer_->get_mapped_data<std::byte>() + lights_data_ubo_base_ + lights_data_ubo_size_ * current_frame_,
@@ -1015,26 +1103,23 @@ void Renderer3D::upload_materials()
 
 void Renderer3D::update_filters() const
 {
-  for (uint32_t i = 0; i < filter_count; i++) {
-    auto* filter_mapping =
-        reinterpret_cast<CullFilter*>(filter_buffer_->get_mapped_data<std::byte>() + sizeof(CullFilter) * i);
+  auto* filter_mapping = reinterpret_cast<CullFilter*>(filter_buffer_->get_mapped_data<std::byte>()) +
+                         FilterLayout::Count * current_frame_;
 
-    switch (i) {
-      case RasterFilter: {
-        filter_mapping->planes = extract_frustum_planes(info_.projection * info_.view);
-        break;
-      }
-      case ShadowCascadeFilter:
-      case ShadowCascadeFilter + 1:
-      case ShadowCascadeFilter + 2:
-      case ShadowCascadeFilter + 3: {
-        const uint32_t cascade = i - ShadowCascadeFilter;
-        filter_mapping->planes = extract_frustum_planes(cascades_.world_to_shadow_clip[cascade]);
-        break;
-      }
-      default:
-        break;
+  filter_mapping[FilterLayout::Raster].planes = extract_frustum_planes(info_.projection * info_.view);
+
+  for (uint32_t i = 0; i < CascadedShadows::Count; i++) {
+    filter_mapping[FilterLayout::cascade(i)].planes = extract_frustum_planes(cascades_.world_to_shadow_clip[i]);
+  }
+
+  for (uint32_t i = 0; i < std::min(point_shadow_count_, max_point_shadows); i++) {
+    for (uint32_t j = 0; j < 6; j++) {
+      filter_mapping[FilterLayout::point_face(i, j)].planes = extract_frustum_planes(point_shadow_view_projs_[i][j]);
     }
+  }
+
+  for (uint32_t i = 0; i < std::min(spot_shadow_count_, max_spot_shadows); i++) {
+    filter_mapping[FilterLayout::spot(i)].planes = extract_frustum_planes(lights_data_.spot_shadow_view_proj[i]);
   }
 }
 
@@ -1143,6 +1228,133 @@ void Renderer3D::create_render_targets(const vk::Extent2D extent)
   }
 }
 
+void Renderer3D::create_shadow_images()
+{
+  auto image_import = fwrk::ImageImportInfo{.type = VK_IMAGE_TYPE_2D,
+                                            .size = {CascadedShadows::Resolution, CascadedShadows::Resolution, 1},
+                                            .format = VK_FORMAT_D32_SFLOAT,
+                                            .mip_count = 1,
+                                            .layer_count = CascadedShadows::Count,
+                                            .state = fwrk::PhysicalState::Undefined};
+
+  // Cascaded shadow map
+  {
+    cascaded_shadow_image_.emplace(
+        device_.get_allocator(), device_.get(),
+        ImageDesc{}
+            .set_format(vk::Format::eD32Sfloat)
+            .set_extent(CascadedShadows::Resolution, CascadedShadows::Resolution)
+            .set_layers(CascadedShadows::Count)
+            .set_usage(vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled)
+            .set_debug_name("Cascaded Shadow Image"));
+
+    cascaded_shadow_id_ = context_.import_image(image_import, cascaded_shadow_image_->image());
+
+    cascaded_shadow_array_view_ = cascaded_shadow_image_->create_image_view(
+        device_.get(), vk::ImageAspectFlagBits::eDepth, vk::ImageViewType::e2DArray);
+    for (uint32_t i = 0; i < cascaded_shadow_views_.size(); i++) {
+      cascaded_shadow_views_[i] = cascaded_shadow_image_->create_image_view(
+          device_.get(), vk::ImageAspectFlagBits::eDepth, vk::ImageViewType::e2D, std::nullopt, i);
+    }
+  }
+
+  // Point light shadows
+  {
+    point_shadow_image_.emplace(
+        device_.get_allocator(), device_.get(),
+        ImageDesc{}
+            .set_flags(vk::ImageCreateFlagBits::eCubeCompatible)
+            .set_format(vk::Format::eD32Sfloat)
+            .set_extent(point_shadow_resolution, point_shadow_resolution)
+            .set_layers(6 * max_point_shadows)
+            .set_usage(vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled)
+            .set_debug_name("Point Shadow Image"));
+
+    image_import.layer_count = point_shadow_image_->array_layers();
+    image_import.size = point_shadow_image_->extent();
+    point_shadow_id_ = context_.import_image(image_import, point_shadow_image_->image());
+
+    point_shadow_array_view_ = point_shadow_image_->create_image_view(device_.get(), vk::ImageAspectFlagBits::eDepth,
+                                                                      vk::ImageViewType::eCubeArray);
+    for (uint32_t i = 0; i < point_shadow_views_.size(); i++) {
+      point_shadow_views_[i] = point_shadow_image_->create_image_view(device_.get(), vk::ImageAspectFlagBits::eDepth,
+                                                                      vk::ImageViewType::e2D, std::nullopt, i);
+    }
+  }
+
+  // Spot light shadows
+  {
+    spot_shadow_image_.emplace(
+        device_.get_allocator(), device_.get(),
+        ImageDesc{}
+            .set_format(vk::Format::eD32Sfloat)
+            .set_extent(spot_shadow_resolution, spot_shadow_resolution)
+            .set_layers(max_spot_shadows)
+            .set_usage(vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled)
+            .set_debug_name("Spot Shadow Image"));
+
+    image_import.layer_count = spot_shadow_image_->array_layers();
+    image_import.size = spot_shadow_image_->extent();
+    spot_shadow_id_ = context_.import_image(image_import, spot_shadow_image_->image());
+
+    spot_shadow_array_view_ = spot_shadow_image_->create_image_view(device_.get(), vk::ImageAspectFlagBits::eDepth,
+                                                                    vk::ImageViewType::e2DArray);
+    for (uint32_t i = 0; i < spot_shadow_views_.size(); i++) {
+      spot_shadow_views_[i] = spot_shadow_image_->create_image_view(device_.get(), vk::ImageAspectFlagBits::eDepth,
+                                                                    vk::ImageViewType::e2D, std::nullopt, i);
+    }
+  }
+  DescriptorWriter writer{};
+
+  writer
+      .add_image(2, CascadedShadowArrayTexture, vk::DescriptorType::eSampledImage, cascaded_shadow_array_view_.get(),
+                 vk::ImageLayout::eShaderReadOnlyOptimal)
+      .add_image(2, PointShadowArrayTexture, vk::DescriptorType::eSampledImage, point_shadow_array_view_.get(),
+                 vk::ImageLayout::eShaderReadOnlyOptimal)
+      .add_image(2, SpotShadowArrayTexture, vk::DescriptorType::eSampledImage, spot_shadow_array_view_.get(),
+                 vk::ImageLayout::eShaderReadOnlyOptimal);
+
+  writer.update(device_.get(), bindless_descriptor_set_);
+}
+
+void Renderer3D::update_light_shadows(const uint32_t point_count, const uint32_t spot_count)
+{
+  point_shadow_count_ = std::min(point_count, max_point_shadows);
+  for (uint32_t i = 0; i < point_shadow_count_; i++) {
+    const Light& light = point_lights_[i];
+    const glm::mat4 face_proj = glm::perspective(glm::half_pi<float>(), 1.0f, 0.01f, 1.0f / light.inv_range);
+    for (uint32_t j = 0; j < 6; j++) {
+      const glm::mat4 face_view = glm::lookAt(light.position, light.position + cube_faces[j].forward, cube_faces[j].up);
+      point_shadow_view_projs_[i][j] = face_proj * face_view;
+    }
+  }
+
+  spot_shadow_count_ = std::min(spot_count, max_spot_shadows);
+  for (uint32_t i = 0; i < spot_shadow_count_; ++i) {
+    const Light& light = spot_lights_[i];
+
+    const float cos_outer = std::clamp(-light.angle_offset / light.angle_size, -1.0f, 1.0f);
+    const float shadow_half_angle = std::min(std::acos(cos_outer), glm::radians(80.0f));
+
+    const glm::vec3 up =
+        std::abs(light.direction.y) > 0.99f ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+    const glm::mat4 view = glm::lookAt(light.position, light.position + light.direction, up);
+    const glm::mat4 proj = glm::perspective(2.0f * shadow_half_angle, 1.0f, 0.01f, 1.0f / light.inv_range);
+    lights_data_.spot_shadow_view_proj[i] = proj * view;
+    lights_data_.spot_params[i] =
+        glm::vec4(2.0f * std::tan(shadow_half_angle) / static_cast<float>(spot_shadow_resolution), 0.0f, 0.0f, 0.0f);
+  }
+}
+
+void Renderer3D::draw_geometry(vk::CommandBuffer cmd, const uint32_t filter) const
+{
+  constexpr auto stride = sizeof(vk::DrawIndexedIndirectCommand);
+  const vk::DeviceSize indirect_offset = filter * max_geometries * stride;
+  const vk::DeviceSize count_offset = filter * sizeof(uint32_t);
+  cmd.drawIndexedIndirectCount(indirect_buffer_->buffer(), indirect_offset, count_buffer->buffer(), count_offset,
+                               std::min<uint32_t>(geometries_count_, max_geometries), stride);
+}
+
 void Renderer3D::update_descriptors()
 {
   DescriptorWriter writer{};
@@ -1159,11 +1371,8 @@ void Renderer3D::update_descriptors()
                  vk::ImageLayout::eShaderReadOnlyOptimal)
       .add_image(2, DepthTexture, vk::DescriptorType::eSampledImage, depth_view_.get(),
                  vk::ImageLayout::eShaderReadOnlyOptimal)
-      .add_image(2, ShadowTexture, vk::DescriptorType::eSampledImage, cascaded_shadow_view_.get(),
-                 vk::ImageLayout::eShaderReadOnlyOptimal)
       .add_image(2, CompositeTexture, vk::DescriptorType::eSampledImage, composite_view_.get(),
                  vk::ImageLayout::eShaderReadOnlyOptimal);
-
 
   for (uint32_t i = 0; i < texture_images_.size(); i++) {
     writer.add_image(2, Textures + i, vk::DescriptorType::eSampledImage, texture_images_.at(i).second.get(),

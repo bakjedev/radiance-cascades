@@ -71,7 +71,8 @@ bool Device::is_device_suitable(const vk::PhysicalDevice& device)
       !features.get<vk::PhysicalDeviceFeatures2>().features.depthClamp ||
       !features.get<vk::PhysicalDeviceFeatures2>().features.samplerAnisotropy ||
       !features.get<vk::PhysicalDeviceFeatures2>().features.multiDrawIndirect ||
-      !features.get<vk::PhysicalDeviceFeatures2>().features.depthBiasClamp) {
+      !features.get<vk::PhysicalDeviceFeatures2>().features.depthBiasClamp ||
+      !features.get<vk::PhysicalDeviceFeatures2>().features.imageCubeArray) {
     return false;
   }
 
@@ -149,6 +150,7 @@ void Device::create_device()
   feature_chain.get<vk::PhysicalDeviceFeatures2>().features.samplerAnisotropy = vk::True;
   feature_chain.get<vk::PhysicalDeviceFeatures2>().features.multiDrawIndirect = vk::True;
   feature_chain.get<vk::PhysicalDeviceFeatures2>().features.depthBiasClamp = vk::True;
+  feature_chain.get<vk::PhysicalDeviceFeatures2>().features.imageCubeArray = vk::True;
 
   vk::DeviceCreateInfo create_info{};
   create_info.setPNext(&feature_chain.get<vk::PhysicalDeviceFeatures2>());

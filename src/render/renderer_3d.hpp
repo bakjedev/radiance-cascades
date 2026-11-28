@@ -29,7 +29,6 @@ public:
 
 private:
   static constexpr uint32_t max_geometries = 1 << 16;
-  static constexpr uint32_t filter_count = 5;
 
   static constexpr uint32_t max_point_lights = 512;
   static constexpr uint32_t max_spot_lights = 512;
@@ -37,6 +36,8 @@ private:
 
   static constexpr uint32_t max_point_shadows = 4;
   static constexpr uint32_t max_spot_shadows = 4;
+  static constexpr uint32_t point_shadow_resolution = 512;
+  static constexpr uint32_t spot_shadow_resolution = 1024;
 
   static constexpr uint32_t MaterialTextureBits = 23;
   static constexpr uint32_t MaterialTextureMask = (1u << MaterialTextureBits) - 1;
@@ -127,17 +128,39 @@ private:
     glm::vec2 pad;
   };
 
+  struct FilterLayout {
+    static constexpr uint32_t Raster = 0;
+    static constexpr uint32_t CascadeBase = Raster + 1;
+    static constexpr uint32_t PointShadowBase = CascadeBase + CascadedShadows::Count;
+    static constexpr uint32_t SpotShadowBase = PointShadowBase + max_point_shadows * 6;
+    static constexpr uint32_t Count = SpotShadowBase + max_spot_shadows;
+
+    static constexpr uint32_t cascade(const uint32_t index) { return CascadeBase + index; }
+    static constexpr uint32_t point_face(const uint32_t light, const uint32_t face)
+    {
+      return PointShadowBase + light * 6 + face;
+    }
+    static constexpr uint32_t spot(const uint32_t light) { return SpotShadowBase + light; }
+  };
+
   struct LightsData {
-    std::array<glm::mat4, max_point_shadows> point_view_proj;
-    std::array<glm::mat4, max_spot_shadows> spot_view_proj;
+    glm::mat4 spot_shadow_view_proj[max_spot_shadows];
+    glm::vec4 spot_params[max_spot_shadows];
     uint32_t point_lights_base;
     uint32_t spot_lights_base;
     uint32_t point_light_count;
     uint32_t spot_light_count;
+    uint32_t point_shadow_count;
+    uint32_t spot_shadow_count;
+    glm::vec2 shadow_near;
   };
 
   RenderInfo info_{};
   Renderer3DConfig config_{};
+
+  uint32_t point_shadow_count_{};
+  uint32_t spot_shadow_count_{};
+  std::array<std::array<glm::mat4, 6>, max_point_shadows> point_shadow_view_projs_{};
 
   std::vector<vk::UniqueSampler> samplers_;
   std::vector<Material> materials_;
@@ -220,8 +243,19 @@ private:
   fwrk::ResourceID depth_id_;
 
   std::optional<Image> cascaded_shadow_image_;
-  vk::UniqueImageView cascaded_shadow_view_;
+  vk::UniqueImageView cascaded_shadow_array_view_;
   fwrk::ResourceID cascaded_shadow_id_;
+  std::array<vk::UniqueImageView, CascadedShadows::Count> cascaded_shadow_views_;
+
+  std::optional<Image> point_shadow_image_;
+  fwrk::ResourceID point_shadow_id_;
+  vk::UniqueImageView point_shadow_array_view_;
+  std::array<vk::UniqueImageView, max_point_shadows * 6> point_shadow_views_;
+
+  std::optional<Image> spot_shadow_image_;
+  fwrk::ResourceID spot_shadow_id_;
+  vk::UniqueImageView spot_shadow_array_view_;
+  std::array<vk::UniqueImageView, max_spot_shadows> spot_shadow_views_;
 
   std::optional<Image> composite_image_;
   vk::UniqueImageView composite_view_;
@@ -233,7 +267,8 @@ private:
   void clear_count_pass(vk::CommandBuffer cmd) const;
   void cull_pass(vk::CommandBuffer cmd) const;
   void raster_pass(vk::CommandBuffer cmd) const;
-  void shadow_pass(vk::CommandBuffer cmd, uint32_t cascade) const;
+  void shadow_pass(vk::CommandBuffer cmd) const;
+  void cascaded_shadow_pass(vk::CommandBuffer cmd) const;
   void composite_pass(vk::CommandBuffer cmd) const;
   void blit_pass(vk::CommandBuffer cmd) const;
 
@@ -249,11 +284,17 @@ private:
 
   void update_frame_data();
 
-  void create_render_targets(vk::Extent2D extent);
-
   void update_descriptors();
 
   void update_cascades();
+
+  void create_render_targets(vk::Extent2D extent);
+
+  void create_shadow_images();
+
+  void update_light_shadows(uint32_t point_count, uint32_t spot_count);
+
+  void draw_geometry(vk::CommandBuffer cmd, uint32_t filter) const;
 
   static uint32_t pack_texture_index(const MaterialInfo::Textures::Texture& texture);
 
