@@ -128,6 +128,41 @@ float3 evaluate_brdf(Fragment frag, float3 light) {
     return (Fd + Fr) * NoL;
 }
 
+// Karis, Physically Based Shading on Mobile
+float3 EnvBRDFApprox(float3 f0, float roughness, float NoV) {
+    const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+    const float4 c1 = float4( 1.0,  0.0425,  1.04, -0.04);
+    float4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
+    float2 AB = float2(-1.04, 1.04) * a004 + r.zw;
+    return f0 * AB.x + AB.y;
+}
+
+// Lagarde, Moving Frostbite to Physically Based Rendering 2.0
+float specular_ao(float NoV, float ao, float roughness) {
+    return saturate(pow(NoV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
+}
+
+float3 evaluate_ambient(Fragment frag, float3 sky, float3 ground) {
+    float3 N = frag.normal;
+    float3 V = frag.dir;
+    float NoV = abs(dot(N, V)) + 1e-5;
+    float3 R = reflect(-V, N);
+
+    float3 f0 = lerp(float3(0.04), frag.color, frag.metallic);
+    float3 spec_brdf = EnvBRDFApprox(f0, frag.roughness, NoV);
+    
+    float3 Rb = normalize(lerp(R, N, frag.roughness * frag.roughness));
+
+    float3 diffuse_light = lerp(ground, sky, N.y * 0.5 + 0.5);
+    float3 specular_light = lerp(ground, sky, Rb.y * 0.5 + 0.5);
+
+    float3 diffuse = frag.color * (1.0 - frag.metallic) * (1.0 - spec_brdf) * diffuse_light * frag.ao;
+    float3 specular = spec_brdf * specular_light * specular_ao(NoV, frag.ao, frag.roughness);
+
+    return diffuse + specular;
+}
+
 float interleaved_gradient_noise(float2 p) { return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))); }
 
 float2x2 poisson_rotation(float2 pixel) {
@@ -349,8 +384,7 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uniform PushConstant pc)
         color += evaluate_brdf(fragment, info.dir) * light.radiance * info.attenuation * visibility;
     }
 
-    float ambient = lerp(frame_data.ambient_indirect, frame_data.ambient, fragment.normal.y * 0.5 + 0.5);
-    color += ambient * frame_data.sun_color * frame_data.sun_intensity * fragment.color * (1.0 - fragment.metallic) * fragment.ao;
+    color += evaluate_ambient(fragment, frame_data.ambient, frame_data.ambient_indirect);
 
     color += emissive;
 

@@ -31,7 +31,7 @@ bool Device::is_device_suitable(const vk::PhysicalDevice& device)
   }
 
   auto available_extensions = device.enumerateDeviceExtensionProperties();
-  constexpr std::array required_extensions = {vk::KHRSwapchainExtensionName};
+  constexpr std::array required_extensions = {vk::KHRSwapchainExtensionName, vk::EXTMemoryBudgetExtensionName};
   const bool all_extensions_supported =
       std::ranges::all_of(required_extensions, [&](const std::string_view required_name) {
         return std::ranges::any_of(available_extensions, [&](const vk::ExtensionProperties& prop) {
@@ -123,7 +123,7 @@ void Device::create_device()
   vk::DeviceQueueCreateInfo queue_create_info{};
   queue_create_info.setQueueFamilyIndex(*queue_family_indices_.graphics).setQueuePriorities(queue_priority);
 
-  const std::vector device_extensions = {vk::KHRSwapchainExtensionName};
+  const std::vector device_extensions = {vk::KHRSwapchainExtensionName, vk::EXTMemoryBudgetExtensionName};
 
   vk::StructureChain<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
                      vk::PhysicalDeviceVulkan12Features, vk::PhysicalDeviceVulkan13Features>
@@ -168,6 +168,7 @@ void Device::create_allocator(vk::Instance instance)
   info.physicalDevice = physical_device_;
   info.device = device_.get();
   info.instance = instance;
+  info.flags = VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
 
   if (vmaCreateAllocator(&info, &allocator_) != VK_SUCCESS) {
     throw std::runtime_error("Failed to create Vulkan Memory Allocator");

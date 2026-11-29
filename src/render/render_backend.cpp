@@ -313,3 +313,24 @@ fwrk::Context RenderBackend::create_fwrk_context() const
                                      vkGetInstanceProcAddr(instance_.get(), "vkCmdEndDebugUtilsLabelEXT"))},
        .timestamps = true});
 }
+
+std::span<const GPUHeapInfo> RenderBackend::get_heap_infos(std::span<GPUHeapInfo> out) const
+{
+  const VkPhysicalDeviceMemoryProperties* properties = nullptr;
+  vmaGetMemoryProperties(device_.get_allocator(), &properties);
+
+  VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+  vmaGetHeapBudgets(device_.get_allocator(), budgets);
+
+  const size_t count = std::min<size_t>(properties->memoryHeapCount, out.size());
+  for (size_t i = 0; i < count; i++) {
+    out[i] = {
+        .index = static_cast<uint32_t>(i),
+        .usage = budgets[i].usage,
+        .budget = budgets[i].budget,
+        .local = (properties->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0,
+    };
+  }
+
+  return out.first(count);
+}

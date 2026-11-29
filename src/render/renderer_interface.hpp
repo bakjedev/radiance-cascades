@@ -1,5 +1,4 @@
 #pragma once
-#include "framework/graph.hpp"
 #include "renderer_types.hpp"
 
 class RenderBackend;

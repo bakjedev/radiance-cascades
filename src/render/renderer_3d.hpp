@@ -23,6 +23,14 @@ public:
       bool aces = true;
       float exposure = 1.0f;
     } blit;
+
+    struct LightConfig {
+      glm::vec3 sun_dir = glm::normalize(glm::vec3(0.3f, 1.0f, 0.2f));
+      glm::vec3 sun_color = glm::vec3(1.0f, 0.95f, 0.9f);
+      float sun_intensity = 1.0f;
+      glm::vec3 ambient = glm::vec3(0.03f, 0.045f, 0.07f);
+      glm::vec3 ambient_indirect = glm::vec3(0.02f, 0.017f, 0.013f);
+    } lighting;
   };
 
   Renderer3DConfig& config() { return config_; }
@@ -105,12 +113,12 @@ private:
 
   struct FrameData {
     glm::mat4 inv_view_proj;
-    glm::vec3 camera_pos;
+    alignas(16) glm::vec3 camera_pos;
+    alignas(16) glm::vec3 sun_dir;
+    alignas(16) glm::vec3 sun_color;
     float sun_intensity;
-    glm::vec3 sun_dir;
-    float ambient;
-    glm::vec3 sun_color;
-    float ambient_indirect;
+    alignas(16) glm::vec3 ambient;
+    alignas(16) glm::vec3 ambient_indirect;
   };
 
   struct CascadedShadows {

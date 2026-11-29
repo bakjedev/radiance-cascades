@@ -389,12 +389,6 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
 
   writer.update(device_.get(), bindless_descriptor_set_);
 
-  frame_data_.sun_dir = glm::normalize(glm::vec3(0.3f, 1.0f, 0.2f));
-  frame_data_.sun_color = glm::vec3(1.0f, 0.95f, 0.9f);
-  frame_data_.sun_intensity = 1.0f;
-  frame_data_.ambient = 0.15f;
-  frame_data_.ambient_indirect = 0.03f;
-
   for (uint32_t i = 0; i < frames_in_flight; i++) {
     auto* filter_mapping =
         reinterpret_cast<CullFilter*>(filter_buffer_->get_mapped_data<std::byte>()) + FilterLayout::Count * i;
@@ -1125,6 +1119,11 @@ void Renderer3D::update_filters() const
 
 void Renderer3D::update_frame_data()
 {
+  frame_data_.sun_dir = config_.lighting.sun_dir;
+  frame_data_.sun_color = config_.lighting.sun_color;
+  frame_data_.sun_intensity = config_.lighting.sun_intensity;
+  frame_data_.ambient = config_.lighting.ambient;
+  frame_data_.ambient_indirect = config_.lighting.ambient_indirect;
   frame_data_.inv_view_proj = glm::inverse(info_.projection * info_.view);
   frame_data_.camera_pos = -glm::vec3(info_.view[3]) * glm::mat3(info_.view);
   std::memcpy(ubo_buffer_->get_mapped_data<std::byte>() + frame_data_ubo_size_ * current_frame_, &frame_data_,

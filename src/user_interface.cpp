@@ -1,4 +1,7 @@
 #include "user_interface.hpp"
+
+#include <glm/gtc/type_ptr.hpp>
+
 #include "imgui_impl_sdl3.h"
 #include "implot.h"
 #include "render/renderer_2d.hpp"
@@ -108,6 +111,20 @@ void UserInterface::renderer_3d_panel([[maybe_unused]] Renderer3D& renderer)
   auto& cfg = renderer.config();
   ImGui::Begin("Config");
 
+  auto& dir = cfg.lighting.sun_dir;
+  if (ImGui::DragFloat3("Sun direction", glm::value_ptr(dir), 0.01f, -1.0f, 1.0f)) {
+    if (glm::dot(dir, dir) > 1e-6f) {
+      dir = glm::normalize(dir);
+    } else {
+      dir = glm::vec3(0.0f, 0.0f, 1.0f);
+    }
+  }
+
+  ImGui::ColorEdit3("Sun color", glm::value_ptr(cfg.lighting.sun_color));
+  ImGui::DragFloat("Sun intensity", &cfg.lighting.sun_intensity, 0.01f, 0.0f);
+  ImGui::ColorEdit3("Ambient", glm::value_ptr(cfg.lighting.ambient));
+  ImGui::ColorEdit3("Ambient indirect", glm::value_ptr(cfg.lighting.ambient_indirect));
+
   ImGui::Checkbox("ACES", &cfg.blit.aces);
   ImGui::SliderFloat("Exposure", &cfg.blit.exposure, 0.0f, 10.0f);
 
@@ -186,5 +203,14 @@ void UserInterface::performance_panel(const fwrk::Graph::FrameTimings& timings)
     ImPlot::EndPlot();
   }
   ImPlot::PopStyleVar();
+
+  for (const auto& heap: get_heaps()) {
+    const double usage_mb = static_cast<double>(heap.usage) / (1024.0 * 1024.0);
+    const double budget_mb = static_cast<double>(heap.budget) / (1024.0 * 1024.0);
+    const auto fraction = static_cast<float>(usage_mb / budget_mb);
+    const std::string overlay =
+        std::format("Heap {}{}: {:.1f}/{:.1f} MB", heap.index, heap.local ? " (local)" : "", usage_mb, budget_mb);
+    ImGui::ProgressBar(fraction, ImVec2(-FLT_MIN, 20.0f), overlay.c_str());
+  }
   ImGui::End();
 }

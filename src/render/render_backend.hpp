@@ -1,5 +1,6 @@
 #pragma once
 #include "framework/context.hpp"
+#include "gpu_heap_info.hpp"
 #include "renderer_fwd.hpp"
 #include "renderer_types.hpp"
 #include "src/vulkan/device.hpp"
@@ -24,6 +25,7 @@ public:
   static void imgui_new_frame();
 
   GPUImage create_texture(std::span<const uint8_t> data, const std::pair<uint32_t, uint32_t>& size, bool srgb = false);
+
 
 protected:
   Instance instance_;
@@ -61,4 +63,7 @@ private:
   void import_swapchain_images();
 
   [[nodiscard]] fwrk::Context create_fwrk_context() const;
+
+public:
+  [[nodiscard]] std::span<const GPUHeapInfo> get_heap_infos(std::span<GPUHeapInfo> out) const;
 };
