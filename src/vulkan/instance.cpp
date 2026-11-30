@@ -20,14 +20,9 @@ Instance::Instance(std::span<const char* const> instance_extensions)
 
   extensions.insert(extensions.end(), instance_extensions.begin(), instance_extensions.end());
 
-#ifndef NDEBUG
-  layers.push_back("VK_LAYER_KHRONOS_validation");
-#endif
-
   extensions.push_back(vk::EXTDebugUtilsExtensionName);
 
   vk::ApplicationInfo app_info{"app", 1, "engine", 1, vk::ApiVersion13};
-
 
   vk::DebugUtilsMessengerCreateInfoEXT debug_create_info{
       {},
@@ -36,7 +31,21 @@ Instance::Instance(std::span<const char* const> instance_extensions)
           vk::DebugUtilsMessageTypeFlagBitsEXT::ePerformance,
       debug_callback};
 
-  const vk::InstanceCreateInfo create_info{{}, &app_info, layers, extensions, &debug_create_info};
+  vk::InstanceCreateInfo create_info{{}, &app_info, {}, {}, &debug_create_info};
+
+#ifndef NDEBUG
+  layers.push_back("VK_LAYER_KHRONOS_validation");
+  extensions.push_back(vk::EXTLayerSettingsExtensionName);
+
+  static constexpr vk::Bool32 vk_true = vk::True;
+  constexpr vk::LayerSettingEXT sync_settings{"VK_LAYER_KHRONOS_validation", "validate_sync",
+                                              vk::LayerSettingTypeEXT::eBool32, 1, &vk_true};
+  const vk::LayerSettingsCreateInfoEXT validation_settings{sync_settings, &debug_create_info};
+  create_info.pNext = &validation_settings;
+#endif
+
+  create_info.setPEnabledLayerNames(layers);
+  create_info.setPEnabledExtensionNames(extensions);
 
   instance_ = vk::createInstanceUnique(create_info);
   VULKAN_HPP_DEFAULT_DISPATCHER.init(*instance_);

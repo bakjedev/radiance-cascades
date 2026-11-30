@@ -120,7 +120,8 @@ bool RenderBackend::begin_frame(const vk::Extent2D extent)
   image_index_ = image_index.value();
 
   context_.update_proxy(swapchain_proxy_, swapchain_imports_.at(image_index_));
-
+  context_.update_resource_tracked_state(
+      swapchain_proxy_, {VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_IMAGE_LAYOUT_UNDEFINED});
   device_.get().resetFences(frame.in_flight.get());
 
   device_.get().resetCommandPool(frame.command_pool.get());
@@ -206,7 +207,7 @@ GPUImage RenderBackend::create_texture(const std::span<const uint8_t> data, cons
     auto barrier = vk::ImageMemoryBarrier2{}
                        .setSrcStageMask(vk::PipelineStageFlagBits2::eNone)
                        .setSrcAccessMask(vk::AccessFlagBits2::eNone)
-                       .setDstStageMask(vk::PipelineStageFlagBits2::eCopy)
+                       .setDstStageMask(vk::PipelineStageFlagBits2::eCopy | vk::PipelineStageFlagBits2::eBlit)
                        .setDstAccessMask(vk::AccessFlagBits2::eTransferWrite)
                        .setOldLayout(vk::ImageLayout::eUndefined)
                        .setNewLayout(vk::ImageLayout::eTransferDstOptimal)
