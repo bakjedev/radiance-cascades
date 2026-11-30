@@ -18,8 +18,6 @@ Paint solid and emissive materials and the lighting is updated every frame with 
 - **Profiled using Nsight:** 16x8 workgroups and memory reads moved out of the trace loop.
 
 ## Prerequisites
-Requirements:
-
 - Vulkan SDK ≥ 1.3
 - Meson ≥ 1.1.0
 - Ninja
