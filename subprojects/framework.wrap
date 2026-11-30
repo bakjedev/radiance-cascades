@@ -1,6 +1,6 @@
 [wrap-git]
 url = https://github.com/bakjedev/framework.git
-revision = transients
+revision = 7cbbe7b5510f4b36e36fc86272d9850bffd675d6
 depth = 1
 
 [provide]
