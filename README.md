@@ -6,9 +6,9 @@ This is the 2D branch, created right before my start of the 3D work (which conti
 
 [![Radiance Cascades 2D](https://bakje.dev/assets/images/radiance_cascades/rc2d_thumbnail.png)](https://bakje.dev/projects/radiancecascades.html)
 
-**[More info on bakje.dev](https://bakje.dev/projects/radiancecascades.html)**
-
 Paint solid and emissive materials and the lighting is updated every frame with nice soft shadows: ~6ms on an RTX 3070 at 1024×1024, ~88M ray intervals per frame across 6 cascades.
+
+**[More info on bakje.dev](https://bakje.dev/projects/radiancecascades.html)**
 
 ## Features
 
