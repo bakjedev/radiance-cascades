@@ -99,251 +99,12 @@ namespace {
 
 Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(create_info)
 {
-  constexpr auto indirect_size = sizeof(vk::DrawIndexedIndirectCommand) * max_geometries;
-  indirect_buffer_.emplace(
-      device_.get_allocator(), device_.get(),
-      BufferDesc{.size = indirect_size * FilterLayout::Count,
-                 .usage = vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress,
-                 .memory_usage = VMA_MEMORY_USAGE_AUTO,
-                 .debug_name = "Indirect buffer"});
-
-  indirect_id =
-      context_.import_buffer({.size = indirect_size * FilterLayout::Count, .state = fwrk::PhysicalState::Undefined},
-                             indirect_buffer_->buffer());
-
-  count_buffer_.emplace(
-      device_.get_allocator(), device_.get(),
-      BufferDesc{.size = sizeof(uint32_t) * FilterLayout::Count,
-                 .usage = vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eTransferDst |
-                          vk::BufferUsageFlagBits::eShaderDeviceAddress,
-                 .memory_usage = VMA_MEMORY_USAGE_AUTO,
-                 .debug_name = "Count buffer"});
-  count_id = context_.import_buffer(
-      fwrk::BufferImportInfo{.size = sizeof(uint32_t) * FilterLayout::Count, .state = fwrk::PhysicalState::Undefined},
-      count_buffer_->buffer());
-
-  geometries_size_ = sizeof(Geometry) * max_geometries;
-  geometries_buffer_.emplace(device_.get_allocator(), device_.get(),
-                             BufferDesc{.size = geometries_size_ * frames_in_flight,
-                                        .usage = vk::BufferUsageFlagBits::eShaderDeviceAddress,
-                                        .memory_usage = VMA_MEMORY_USAGE_AUTO,
-                                        .alloc_flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                                       VMA_ALLOCATION_CREATE_MAPPED_BIT,
-                                        .debug_name = "Geometries buffer"});
-
-  lights_buffer_.emplace(device_.get_allocator(), device_.get(),
-                         BufferDesc{.size = sizeof(Light) * max_lights * frames_in_flight,
-                                    .usage = vk::BufferUsageFlagBits::eShaderDeviceAddress,
-                                    .memory_usage = VMA_MEMORY_USAGE_AUTO,
-                                    .alloc_flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                                   VMA_ALLOCATION_CREATE_MAPPED_BIT,
-                                    .debug_name = "Lights buffer"});
-
-  filters_size_ = sizeof(CullFilter) * FilterLayout::Count;
-  filter_buffer_.emplace(device_.get_allocator(), device_.get(),
-                         BufferDesc{.size = filters_size_ * frames_in_flight,
-                                    .usage = vk::BufferUsageFlagBits::eShaderDeviceAddress,
-                                    .memory_usage = VMA_MEMORY_USAGE_AUTO,
-                                    .alloc_flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                                   VMA_ALLOCATION_CREATE_MAPPED_BIT,
-                                    .debug_name = "Filter buffer"});
-
-  frame_data_base_ = static_cast<vk::DeviceSize>(0);
-  cascades_base_ = sizeof(FrameData) * frames_in_flight;
-  lights_data_base_ = cascades_base_ + sizeof(CascadedShadows) * frames_in_flight;
-
-  frame_info_buffer_.emplace(
-      device_.get_allocator(), device_.get(),
-      BufferDesc{}
-          .set_size((sizeof(FrameData) + sizeof(CascadedShadows) + sizeof(LightsData)) * frames_in_flight)
-          .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress)
-          .set_allocate_flags(VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT)
-          .set_debug_name("UBOs"));
-
-  create_shadow_images();
-
-  vk::SamplerCreateInfo sampler_info{};
-  sampler_info.setAddressModeU(vk::SamplerAddressMode::eClampToBorder);
-  sampler_info.setAddressModeV(vk::SamplerAddressMode::eClampToBorder);
-  sampler_info.setMinFilter(vk::Filter::eLinear);
-  sampler_info.setMagFilter(vk::Filter::eLinear);
-  sampler_info.setBorderColor(vk::BorderColor::eFloatOpaqueWhite);
-  sampler_info.setCompareEnable(vk::True);
-  sampler_info.setCompareOp(vk::CompareOp::eLessOrEqual);
-  cascaded_shadow_sampler_ = device_.get().createSamplerUnique(sampler_info);
-
-  std::vector<vk::DebugUtilsObjectNameInfoEXT> debug_object_names;
-  debug_object_names.reserve(5);
-
-  auto handle_to_uint64_t = []<typename T>(T handle) -> uint64_t {
-    return reinterpret_cast<uint64_t>(static_cast<T::CType>(handle));
-  };
-  vk::PushConstantRange push_constant_range{vk::ShaderStageFlagBits::eAll, 0, sizeof(std::byte) * 128};
-
-  pipeline_layout_ =
-      create_pipeline_layout(device_.get(), {&bindless_descriptor_set_layout_.get(), 1}, {&push_constant_range, 1});
-
-
-  {
-    const auto cull_shader = create_info.load_shader("assets:/shaders/3d/cull.spv");
-    cull_shader_module_ = create_shader_module(device_.get(), cull_shader);
-
-
-    const ComputePipelineDesc cull_pipeline_desc{.module = cull_shader_module_.get(), .layout = pipeline_layout_.get()};
-
-    cull_pipeline_ = create_compute_pipeline(device_.get(), cull_pipeline_desc);
-
-    debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(cull_pipeline_.get()),
-                                    "Cull Pipeline");
-  }
-
-  {
-    const auto raster_shader = create_info.load_shader("assets:/shaders/3d/raster.spv");
-    raster_shader_module_ = create_shader_module(device_.get(), raster_shader);
-
-    GraphicsPipelineDesc raster_pipeline_desc{};
-    raster_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eVertex, raster_shader_module_.get(), "vs_main");
-    raster_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eFragment, raster_shader_module_.get(),
-                                             "fs_main");
-
-    raster_pipeline_desc.vertex_bindings = {
-        {0, sizeof(Vertex), vk::VertexInputRate::eVertex},
-    };
-
-    raster_pipeline_desc.vertex_attributes = {
-        {0, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, position)},
-        {1, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, normal)},
-        {2, 0, vk::Format::eR32G32Sfloat, offsetof(Vertex, tex_coord_0)},
-        {3, 0, vk::Format::eR32G32Sfloat, offsetof(Vertex, tex_coord_1)},
-        {4, 0, vk::Format::eR32G32B32A32Sfloat, offsetof(Vertex, tangent)},
-    };
-
-    raster_pipeline_desc.add_attachment(vk::Format::eR8G8B8A8Srgb);
-    raster_pipeline_desc.add_attachment(vk::Format::eR16G16Snorm);
-    raster_pipeline_desc.add_attachment(vk::Format::eR8G8B8A8Unorm);
-    raster_pipeline_desc.add_attachment(vk::Format::eB10G11R11UfloatPack32);
-
-    raster_pipeline_desc.depth_format = vk::Format::eD32Sfloat;
-
-    raster_pipeline_desc.depth_stencil.depthTestEnable = vk::True;
-    raster_pipeline_desc.depth_stencil.depthWriteEnable = vk::True;
-    raster_pipeline_desc.depth_stencil.depthCompareOp = vk::CompareOp::eGreater;
-
-    raster_pipeline_desc.layout = pipeline_layout_.get();
-
-    raster_pipeline_desc.rasterization.cullMode = vk::CullModeFlagBits::eBack;
-
-    raster_pipeline_ = create_graphics_pipeline(device_.get(), raster_pipeline_desc);
-
-    debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(raster_pipeline_.get()),
-                                    "Raster Pipeline");
-  }
-
-  {
-    const auto shadow_shader = create_info.load_shader("assets:/shaders/3d/shadow.spv");
-    shadow_shader_module_ = create_shader_module(device_.get(), shadow_shader);
-
-    GraphicsPipelineDesc shadow_pipeline_desc{};
-    shadow_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eVertex, shadow_shader_module_.get(), "main");
-
-    shadow_pipeline_desc.vertex_bindings = {
-        {0, sizeof(Vertex), vk::VertexInputRate::eVertex},
-    };
-
-    shadow_pipeline_desc.vertex_attributes = {
-        {0, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, position)},
-    };
-
-    shadow_pipeline_desc.depth_format = vk::Format::eD32Sfloat;
-
-    shadow_pipeline_desc.depth_stencil.depthTestEnable = vk::True;
-    shadow_pipeline_desc.depth_stencil.depthWriteEnable = vk::True;
-    shadow_pipeline_desc.depth_stencil.depthCompareOp = vk::CompareOp::eLess;
-
-    shadow_pipeline_desc.layout = pipeline_layout_.get();
-
-    shadow_pipeline_desc.rasterization.depthClampEnable = vk::True;
-    shadow_pipeline_desc.rasterization.depthBiasEnable = vk::True;
-    shadow_pipeline_desc.rasterization.cullMode = vk::CullModeFlagBits::eNone;
-
-    shadow_pipeline_desc.dynamic_states.push_back(vk::DynamicState::eDepthBias);
-
-    shadow_pipeline_ = create_graphics_pipeline(device_.get(), shadow_pipeline_desc);
-
-    debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(shadow_pipeline_.get()),
-                                    "Shadow Pipeline");
-  }
-
-  {
-    const auto composite_shader = create_info.load_shader("assets:/shaders/3d/composite.spv");
-    composite_shader_module_ = create_shader_module(device_.get(), composite_shader);
-
-    const ComputePipelineDesc composite_pipeline_desc{.module = composite_shader_module_.get(),
-                                                      .layout = pipeline_layout_.get()};
-
-    composite_pipeline_ = create_compute_pipeline(device_.get(), composite_pipeline_desc);
-
-    debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(composite_pipeline_.get()),
-                                    "Composite Pipeline");
-  }
-
-  {
-    const auto blit_shader = create_info.load_shader("assets:/shaders/blit.spv");
-    blit_shader_module_ = create_shader_module(device_.get(), blit_shader);
-
-    GraphicsPipelineDesc blit_pipeline_desc{};
-    blit_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eVertex, blit_shader_module_.get(), "vs_main");
-    blit_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eFragment, blit_shader_module_.get(), "fs_main");
-
-    blit_pipeline_desc.depth_stencil.depthTestEnable = vk::False;
-    blit_pipeline_desc.depth_stencil.depthWriteEnable = vk::False;
-
-    blit_pipeline_desc.add_attachment(swapchain_.format());
-
-    blit_pipeline_desc.layout = pipeline_layout_.get();
-
-    blit_pipeline_ = create_graphics_pipeline(device_.get(), blit_pipeline_desc);
-
-    debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(blit_pipeline_.get()),
-                                    "Blit Pipeline");
-  }
-
-  for (auto& info: debug_object_names) {
-    if (device_.get().setDebugUtilsObjectNameEXT(&info) != vk::Result::eSuccess) {
-      throw std::runtime_error("Failed to set object name on pipeline");
-    }
-  }
-
+  create_buffers();
   create_render_targets(create_info.initial_extent);
-
-  DescriptorWriter{}
-      .add_image(3, DefaultSampler, vk::DescriptorType::eSampler, nullptr, vk::ImageLayout::eUndefined, sampler_.get())
-      .add_image(3, ShadowSampler, vk::DescriptorType::eSampler, nullptr, vk::ImageLayout::eUndefined,
-                 cascaded_shadow_sampler_.get())
-      .update(device_.get(), bindless_descriptor_set_);
-
-
-  for (uint32_t i = 0; i < frames_in_flight; i++) {
-    auto* filter_mapping =
-        reinterpret_cast<CullFilter*>(filter_buffer_->get_mapped_data<std::byte>()) + FilterLayout::Count * i;
-
-    for (uint32_t j = 0; j < FilterLayout::Count; j++) {
-      filter_mapping[j] = CullFilter{};
-      filter_mapping[j].base = max_geometries * j;
-    }
-
-    filter_mapping[FilterLayout::Raster].cull_flags = CullFlags::Frustum | CullFlags::Near;
-
-    constexpr uint32_t shadow_exclude = GeometryFlags::Masked | GeometryFlags::Blend | GeometryFlags::NoShadow;
-    for (uint32_t k = 0; k < CascadedShadows::Count; k++) {
-      filter_mapping[FilterLayout::cascade(k)].exclude_mask = shadow_exclude;
-      filter_mapping[FilterLayout::cascade(k)].cull_flags = CullFlags::Frustum;
-    }
-    for (uint32_t l = FilterLayout::PointShadowBase; l < FilterLayout::Count; l++) {
-      filter_mapping[l].exclude_mask = shadow_exclude;
-      filter_mapping[l].cull_flags = CullFlags::Frustum | CullFlags::Near;
-    }
-  }
+  create_shadow_images();
+  create_sampler();
+  create_pipelines(create_info);
+  initialize_filters();
 }
 
 Renderer3D::~Renderer3D() { device_.get().waitIdle(); }
@@ -396,79 +157,47 @@ GPUSampler Renderer3D::create_sampler(const Filter min_filter, const Filter mag_
   const auto id = static_cast<uint32_t>(samplers_.size());
   auto& sampler = samplers_.emplace_back();
 
-  // little bit of duplicated code incoming
+  constexpr auto to_vk_filter = [](const Filter filter) /* -> Filter, MipmapMode, Mipmapped */ {
+    switch (filter) {
+      case Filter::Nearest:
+        return std::tuple{vk::Filter::eNearest, vk::SamplerMipmapMode::eNearest, false};
+      case Filter::Linear:
+        return std::tuple{vk::Filter::eLinear, vk::SamplerMipmapMode::eNearest, false};
+      case Filter::NearestMipMapNearest:
+        return std::tuple{vk::Filter::eNearest, vk::SamplerMipmapMode::eNearest, true};
+      case Filter::LinearMipMapNearest:
+        return std::tuple{vk::Filter::eLinear, vk::SamplerMipmapMode::eNearest, true};
+      case Filter::NearestMipMapLinear:
+        return std::tuple{vk::Filter::eNearest, vk::SamplerMipmapMode::eLinear, true};
+      case Filter::LinearMipMapLinear:
+        return std::tuple{vk::Filter::eLinear, vk::SamplerMipmapMode::eLinear, true};
+    }
+    throw std::runtime_error("Failed to convert filter");
+  };
 
-  vk::SamplerCreateInfo create_info{};
+  constexpr auto to_vk_wrap = [](const Wrap wrap) {
+    switch (wrap) {
+      case Wrap::ClampToEdge:
+        return vk::SamplerAddressMode::eClampToBorder;
+      case Wrap::MirroredRepeat:
+        return vk::SamplerAddressMode::eMirroredRepeat;
+      case Wrap::Repeat:
+        return vk::SamplerAddressMode::eRepeat;
+    }
+    throw std::runtime_error("Failed to convert wrap");
+  };
 
-  create_info.setMaxLod(vk::LodClampNone);
-  create_info.setAnisotropyEnable(vk::True);
-  create_info.setMaxAnisotropy(device_.get_physical().getProperties().limits.maxSamplerAnisotropy);
+  const auto min = to_vk_filter(min_filter);
 
-  switch (min_filter) {
-    case Filter::Nearest:
-      create_info.setMinFilter(vk::Filter::eNearest);
-      create_info.setMipmapMode(vk::SamplerMipmapMode::eNearest);
-      create_info.setMaxLod(0.25f);
-      break;
-    case Filter::Linear:
-      create_info.setMinFilter(vk::Filter::eLinear);
-      create_info.setMipmapMode(vk::SamplerMipmapMode::eNearest);
-      create_info.setMaxLod(0.25f);
-      break;
-    case Filter::NearestMipMapNearest:
-      create_info.setMinFilter(vk::Filter::eNearest);
-      create_info.setMipmapMode(vk::SamplerMipmapMode::eNearest);
-      break;
-    case Filter::LinearMipMapNearest:
-      create_info.setMinFilter(vk::Filter::eLinear);
-      create_info.setMipmapMode(vk::SamplerMipmapMode::eNearest);
-      break;
-    case Filter::NearestMipMapLinear:
-      create_info.setMinFilter(vk::Filter::eNearest);
-      create_info.setMipmapMode(vk::SamplerMipmapMode::eLinear);
-      break;
-    case Filter::LinearMipMapLinear:
-      create_info.setMinFilter(vk::Filter::eLinear);
-      create_info.setMipmapMode(vk::SamplerMipmapMode::eLinear);
-      break;
-  }
-
-  switch (mag_filter) {
-    case Filter::Nearest:
-    case Filter::NearestMipMapNearest:
-    case Filter::NearestMipMapLinear:
-      create_info.setMagFilter(vk::Filter::eNearest);
-      break;
-    case Filter::Linear:
-    case Filter::LinearMipMapNearest:
-    case Filter::LinearMipMapLinear:
-      create_info.setMagFilter(vk::Filter::eLinear);
-      break;
-  }
-
-  switch (wrap_s) {
-    case Wrap::ClampToEdge:
-      create_info.setAddressModeU(vk::SamplerAddressMode::eClampToEdge);
-      break;
-    case Wrap::MirroredRepeat:
-      create_info.setAddressModeU(vk::SamplerAddressMode::eMirroredRepeat);
-      break;
-    case Wrap::Repeat:
-      create_info.setAddressModeU(vk::SamplerAddressMode::eRepeat);
-      break;
-  }
-
-  switch (wrap_t) {
-    case Wrap::ClampToEdge:
-      create_info.setAddressModeV(vk::SamplerAddressMode::eClampToEdge);
-      break;
-    case Wrap::MirroredRepeat:
-      create_info.setAddressModeV(vk::SamplerAddressMode::eMirroredRepeat);
-      break;
-    case Wrap::Repeat:
-      create_info.setAddressModeV(vk::SamplerAddressMode::eRepeat);
-      break;
-  }
+  const auto create_info = vk::SamplerCreateInfo{}
+                               .setMagFilter(std::get<0>(to_vk_filter(mag_filter)))
+                               .setMinFilter(std::get<0>(min))
+                               .setMipmapMode(std::get<1>(min))
+                               .setAddressModeU(to_vk_wrap(wrap_s))
+                               .setAddressModeV(to_vk_wrap(wrap_t))
+                               .setAnisotropyEnable(vk::True)
+                               .setMaxAnisotropy(device_.get_physical().getProperties().limits.maxSamplerAnisotropy)
+                               .setMaxLod(std::get<2>(min) ? vk::LodClampNone : 0.25f);
 
   sampler = device_.get().createSamplerUnique(create_info);
   return {id};
@@ -1157,6 +886,259 @@ void Renderer3D::create_render_targets(const vk::Extent2D extent)
   } else {
     composite_id_ = context_.import_image(image_import_info, composite_image_->image());
   }
+}
+
+void Renderer3D::create_buffers()
+{
+  constexpr auto indirect_size = sizeof(vk::DrawIndexedIndirectCommand) * max_geometries;
+  indirect_buffer_.emplace(
+      device_.get_allocator(), device_.get(),
+      BufferDesc{.size = indirect_size * FilterLayout::Count,
+                 .usage = vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                 .memory_usage = VMA_MEMORY_USAGE_AUTO,
+                 .debug_name = "Indirect buffer"});
+
+  indirect_id =
+      context_.import_buffer({.size = indirect_size * FilterLayout::Count, .state = fwrk::PhysicalState::Undefined},
+                             indirect_buffer_->buffer());
+
+  count_buffer_.emplace(
+      device_.get_allocator(), device_.get(),
+      BufferDesc{.size = sizeof(uint32_t) * FilterLayout::Count,
+                 .usage = vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eTransferDst |
+                          vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                 .memory_usage = VMA_MEMORY_USAGE_AUTO,
+                 .debug_name = "Count buffer"});
+  count_id = context_.import_buffer(
+      fwrk::BufferImportInfo{.size = sizeof(uint32_t) * FilterLayout::Count, .state = fwrk::PhysicalState::Undefined},
+      count_buffer_->buffer());
+
+  geometries_size_ = sizeof(Geometry) * max_geometries;
+  geometries_buffer_.emplace(device_.get_allocator(), device_.get(),
+                             BufferDesc{.size = geometries_size_ * frames_in_flight,
+                                        .usage = vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                                        .memory_usage = VMA_MEMORY_USAGE_AUTO,
+                                        .alloc_flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                                                       VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                                        .debug_name = "Geometries buffer"});
+
+  lights_buffer_.emplace(device_.get_allocator(), device_.get(),
+                         BufferDesc{.size = sizeof(Light) * max_lights * frames_in_flight,
+                                    .usage = vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                                    .memory_usage = VMA_MEMORY_USAGE_AUTO,
+                                    .alloc_flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                                                   VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                                    .debug_name = "Lights buffer"});
+
+  filters_size_ = sizeof(CullFilter) * FilterLayout::Count;
+  filter_buffer_.emplace(device_.get_allocator(), device_.get(),
+                         BufferDesc{.size = filters_size_ * frames_in_flight,
+                                    .usage = vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                                    .memory_usage = VMA_MEMORY_USAGE_AUTO,
+                                    .alloc_flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                                                   VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                                    .debug_name = "Filter buffer"});
+
+  frame_data_base_ = static_cast<vk::DeviceSize>(0);
+  cascades_base_ = sizeof(FrameData) * frames_in_flight;
+  lights_data_base_ = cascades_base_ + sizeof(CascadedShadows) * frames_in_flight;
+
+  frame_info_buffer_.emplace(
+      device_.get_allocator(), device_.get(),
+      BufferDesc{}
+          .set_size((sizeof(FrameData) + sizeof(CascadedShadows) + sizeof(LightsData)) * frames_in_flight)
+          .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress)
+          .set_allocate_flags(VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT)
+          .set_debug_name("Frame info buffers"));
+}
+
+void Renderer3D::create_pipelines(const RendererCreateInfo& create_info)
+{
+  std::vector<vk::DebugUtilsObjectNameInfoEXT> debug_object_names;
+  debug_object_names.reserve(5);
+
+  auto handle_to_uint64_t = []<typename T>(T handle) -> uint64_t {
+    return reinterpret_cast<uint64_t>(static_cast<T::CType>(handle));
+  };
+  vk::PushConstantRange push_constant_range{vk::ShaderStageFlagBits::eAll, 0, sizeof(std::byte) * 128};
+
+  pipeline_layout_ =
+      create_pipeline_layout(device_.get(), {&bindless_descriptor_set_layout_.get(), 1}, {&push_constant_range, 1});
+
+
+  {
+    const auto cull_shader = create_info.load_shader("assets:/shaders/3d/cull.spv");
+    cull_shader_module_ = create_shader_module(device_.get(), cull_shader);
+
+
+    const ComputePipelineDesc cull_pipeline_desc{.module = cull_shader_module_.get(), .layout = pipeline_layout_.get()};
+
+    cull_pipeline_ = create_compute_pipeline(device_.get(), cull_pipeline_desc);
+
+    debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(cull_pipeline_.get()),
+                                    "Cull Pipeline");
+  }
+
+  {
+    const auto raster_shader = create_info.load_shader("assets:/shaders/3d/raster.spv");
+    raster_shader_module_ = create_shader_module(device_.get(), raster_shader);
+
+    GraphicsPipelineDesc raster_pipeline_desc{};
+    raster_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eVertex, raster_shader_module_.get(), "vs_main");
+    raster_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eFragment, raster_shader_module_.get(),
+                                             "fs_main");
+
+    raster_pipeline_desc.vertex_bindings = {
+        {0, sizeof(Vertex), vk::VertexInputRate::eVertex},
+    };
+
+    raster_pipeline_desc.vertex_attributes = {
+        {0, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, position)},
+        {1, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, normal)},
+        {2, 0, vk::Format::eR32G32Sfloat, offsetof(Vertex, tex_coord_0)},
+        {3, 0, vk::Format::eR32G32Sfloat, offsetof(Vertex, tex_coord_1)},
+        {4, 0, vk::Format::eR32G32B32A32Sfloat, offsetof(Vertex, tangent)},
+    };
+
+    raster_pipeline_desc.add_attachment(vk::Format::eR8G8B8A8Srgb);
+    raster_pipeline_desc.add_attachment(vk::Format::eR16G16Snorm);
+    raster_pipeline_desc.add_attachment(vk::Format::eR8G8B8A8Unorm);
+    raster_pipeline_desc.add_attachment(vk::Format::eB10G11R11UfloatPack32);
+
+    raster_pipeline_desc.depth_format = vk::Format::eD32Sfloat;
+
+    raster_pipeline_desc.depth_stencil.depthTestEnable = vk::True;
+    raster_pipeline_desc.depth_stencil.depthWriteEnable = vk::True;
+    raster_pipeline_desc.depth_stencil.depthCompareOp = vk::CompareOp::eGreater;
+
+    raster_pipeline_desc.layout = pipeline_layout_.get();
+
+    raster_pipeline_desc.rasterization.cullMode = vk::CullModeFlagBits::eBack;
+
+    raster_pipeline_ = create_graphics_pipeline(device_.get(), raster_pipeline_desc);
+
+    debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(raster_pipeline_.get()),
+                                    "Raster Pipeline");
+  }
+
+  {
+    const auto shadow_shader = create_info.load_shader("assets:/shaders/3d/shadow.spv");
+    shadow_shader_module_ = create_shader_module(device_.get(), shadow_shader);
+
+    GraphicsPipelineDesc shadow_pipeline_desc{};
+    shadow_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eVertex, shadow_shader_module_.get(), "main");
+
+    shadow_pipeline_desc.vertex_bindings = {
+        {0, sizeof(Vertex), vk::VertexInputRate::eVertex},
+    };
+
+    shadow_pipeline_desc.vertex_attributes = {
+        {0, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, position)},
+    };
+
+    shadow_pipeline_desc.depth_format = vk::Format::eD32Sfloat;
+
+    shadow_pipeline_desc.depth_stencil.depthTestEnable = vk::True;
+    shadow_pipeline_desc.depth_stencil.depthWriteEnable = vk::True;
+    shadow_pipeline_desc.depth_stencil.depthCompareOp = vk::CompareOp::eLess;
+
+    shadow_pipeline_desc.layout = pipeline_layout_.get();
+
+    shadow_pipeline_desc.rasterization.depthClampEnable = vk::True;
+    shadow_pipeline_desc.rasterization.depthBiasEnable = vk::True;
+    shadow_pipeline_desc.rasterization.cullMode = vk::CullModeFlagBits::eNone;
+
+    shadow_pipeline_desc.dynamic_states.push_back(vk::DynamicState::eDepthBias);
+
+    shadow_pipeline_ = create_graphics_pipeline(device_.get(), shadow_pipeline_desc);
+
+    debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(shadow_pipeline_.get()),
+                                    "Shadow Pipeline");
+  }
+
+  {
+    const auto composite_shader = create_info.load_shader("assets:/shaders/3d/composite.spv");
+    composite_shader_module_ = create_shader_module(device_.get(), composite_shader);
+
+    const ComputePipelineDesc composite_pipeline_desc{.module = composite_shader_module_.get(),
+                                                      .layout = pipeline_layout_.get()};
+
+    composite_pipeline_ = create_compute_pipeline(device_.get(), composite_pipeline_desc);
+
+    debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(composite_pipeline_.get()),
+                                    "Composite Pipeline");
+  }
+
+  {
+    const auto blit_shader = create_info.load_shader("assets:/shaders/blit.spv");
+    blit_shader_module_ = create_shader_module(device_.get(), blit_shader);
+
+    GraphicsPipelineDesc blit_pipeline_desc{};
+    blit_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eVertex, blit_shader_module_.get(), "vs_main");
+    blit_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eFragment, blit_shader_module_.get(), "fs_main");
+
+    blit_pipeline_desc.depth_stencil.depthTestEnable = vk::False;
+    blit_pipeline_desc.depth_stencil.depthWriteEnable = vk::False;
+
+    blit_pipeline_desc.add_attachment(swapchain_.format());
+
+    blit_pipeline_desc.layout = pipeline_layout_.get();
+
+    blit_pipeline_ = create_graphics_pipeline(device_.get(), blit_pipeline_desc);
+
+    debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(blit_pipeline_.get()),
+                                    "Blit Pipeline");
+  }
+
+  for (auto& info: debug_object_names) {
+    if (device_.get().setDebugUtilsObjectNameEXT(&info) != vk::Result::eSuccess) {
+      throw std::runtime_error("Failed to set object name on pipeline");
+    }
+  }
+}
+
+void Renderer3D::initialize_filters() const
+{
+  for (uint32_t i = 0; i < frames_in_flight; i++) {
+    auto* filter_mapping =
+        reinterpret_cast<CullFilter*>(filter_buffer_->get_mapped_data<std::byte>()) + FilterLayout::Count * i;
+
+    for (uint32_t j = 0; j < FilterLayout::Count; j++) {
+      filter_mapping[j] = CullFilter{};
+      filter_mapping[j].base = max_geometries * j;
+    }
+
+    filter_mapping[FilterLayout::Raster].cull_flags = CullFlags::Frustum | CullFlags::Near;
+
+    constexpr uint32_t shadow_exclude = GeometryFlags::Masked | GeometryFlags::Blend | GeometryFlags::NoShadow;
+    for (uint32_t k = 0; k < CascadedShadows::Count; k++) {
+      filter_mapping[FilterLayout::cascade(k)].exclude_mask = shadow_exclude;
+      filter_mapping[FilterLayout::cascade(k)].cull_flags = CullFlags::Frustum;
+    }
+    for (uint32_t l = FilterLayout::PointShadowBase; l < FilterLayout::Count; l++) {
+      filter_mapping[l].exclude_mask = shadow_exclude;
+      filter_mapping[l].cull_flags = CullFlags::Frustum | CullFlags::Near;
+    }
+  }
+}
+
+void Renderer3D::create_sampler()
+{
+  vk::SamplerCreateInfo sampler_info{};
+  sampler_info.setAddressModeU(vk::SamplerAddressMode::eClampToBorder);
+  sampler_info.setAddressModeV(vk::SamplerAddressMode::eClampToBorder);
+  sampler_info.setMinFilter(vk::Filter::eLinear);
+  sampler_info.setMagFilter(vk::Filter::eLinear);
+  sampler_info.setBorderColor(vk::BorderColor::eFloatOpaqueWhite);
+  sampler_info.setCompareEnable(vk::True);
+  sampler_info.setCompareOp(vk::CompareOp::eLessOrEqual);
+  cascaded_shadow_sampler_ = device_.get().createSamplerUnique(sampler_info);
+
+  DescriptorWriter{}
+      .add_image(3, DefaultSampler, vk::DescriptorType::eSampler, nullptr, vk::ImageLayout::eUndefined, sampler_.get())
+      .add_image(3, ShadowSampler, vk::DescriptorType::eSampler, nullptr, vk::ImageLayout::eUndefined,
+                 cascaded_shadow_sampler_.get())
+      .update(device_.get(), bindless_descriptor_set_);
 }
 
 void Renderer3D::create_shadow_images()

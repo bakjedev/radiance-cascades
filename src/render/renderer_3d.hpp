@@ -192,7 +192,7 @@ private:
 
   vk::DeviceSize frame_data_base_{};
   vk::DeviceSize cascades_base_{};
-  vk::DeviceSize lights_data_base_;
+  vk::DeviceSize lights_data_base_{};
 
   std::vector<vk::UniqueSampler> samplers_;
   vk::UniqueSampler cascaded_shadow_sampler_;
@@ -298,6 +298,14 @@ private:
   void update_cascades();
 
   void create_render_targets(vk::Extent2D extent);
+
+  void create_buffers();
+
+  void create_pipelines(const RendererCreateInfo& create_info);
+
+  void initialize_filters() const;
+
+  void create_sampler();
 
   void create_shadow_images();
 
