@@ -86,6 +86,8 @@ public:
     return static_cast<T*>(mapped_);
   }
 
+  [[nodiscard]] std::optional<uint64_t> device_address() const { return device_address_; }
+
 private:
   void create(const BufferDesc& desc)
   {
@@ -118,6 +120,13 @@ private:
 
     buffer_ = buffer_c;
     size_ = desc.size;
+
+    if (create_info.usage & vk::BufferUsageFlagBits::eShaderDeviceAddress) {
+      device_address_ = device_.getBufferAddress({buffer_});
+      if (device_address_.has_value() && device_address_ == 0) {
+        throw std::runtime_error("Failed to get buffer device address");
+      }
+    }
   }
 
   void destroy()
@@ -129,6 +138,7 @@ private:
     allocation_ = nullptr;
     size_ = 0;
     mapped_ = nullptr;
+    device_address_ = std::nullopt;
   }
 
   void swap(Buffer& other) noexcept
@@ -139,6 +149,7 @@ private:
     std::swap(allocation_, other.allocation_);
     std::swap(size_, other.size_);
     std::swap(mapped_, other.mapped_);
+    std::swap(device_address_, other.device_address_);
   }
 
   VmaAllocator allocator_ = nullptr;
@@ -149,4 +160,5 @@ private:
   vk::DeviceSize size_{};
 
   void* mapped_ = nullptr;
+  std::optional<uint64_t> device_address_;
 };

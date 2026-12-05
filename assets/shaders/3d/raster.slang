@@ -24,15 +24,31 @@ struct FSOutput {
     float3 emissive : SV_Target3;
 }
 
+struct Material {
+    float4 base_color;
+    float3 emissive_color;
+    float metallic;
+    float roughness;
+    float normal_scale;
+    float occlusion_scale;
+    uint albedo_tex;
+    uint metal_roughness_tex;
+    uint normal_tex;
+    uint occlusion_tex;
+    uint emissive_tex;
+    bool alpha_mode;
+    float alpha_cutoff;
+    uint pad_0;
+    uint pad_1;
+}
+
 struct PushConstant {
     float4x4 view_proj;
-    uint geometries_id;
-    uint materials_id;
+    Geometry* geometries;
+    Material* materials;
     uint textures_id;
     uint samplers_id;
 }
-
-[[vk::binding(1, 0)]] StructuredBuffer<Geometry> storageBuffersGeometry[];
 
 // https://www.shadertoy.com/view/3s33zj
 float3x3 adjugate(float3x3 m) {
@@ -46,7 +62,7 @@ float3x3 adjugate(float3x3 m) {
 [shader("vertex")]
 VSOutput vs_main(VSInput input, uint instanceID : SV_StartInstanceLocation, uniform PushConstant pc) {
     VSOutput out;
-    Geometry geometry = storageBuffersGeometry[pc.geometries_id][instanceID];
+    Geometry geometry = pc.geometries[instanceID];
 
     float4 world = mul(geometry.transform,float4(input.pos, 1.0));
     out.pos = mul(  pc.view_proj, world);
@@ -63,24 +79,6 @@ VSOutput vs_main(VSInput input, uint instanceID : SV_StartInstanceLocation, unif
 
     return out;
 }
-
-struct Material {
-    float4 base_color;
-    float3 emissive_color;
-    float metallic;
-    float roughness;
-    float normal_scale;
-    float occlusion_scale;
-    uint albedo_tex;
-    uint metal_roughness_tex;
-    uint normal_tex;
-    uint occlusion_tex;
-    uint emissive_tex;
-    bool alpha_mode;
-    float alpha_cutoff;
-}
-
-[[vk::binding(1, 0)]] StructuredBuffer<Material> storageBuffersMaterial[];
 
 [[vk::binding(2, 0)]] Texture2D textures[];
 [[vk::binding(3, 0)]] SamplerState samplers[];
@@ -117,7 +115,7 @@ float2 oct_encode(float3 n) {
 [shader("fragment")]
 FSOutput fs_main(VSOutput input, uniform PushConstant pc) {
     FSOutput out;
-    Material material = storageBuffersMaterial[pc.materials_id][input.material];
+    Material material = pc.materials[input.material];
 
     float4 albedo = material.base_color;
     Texture albedo_tex;

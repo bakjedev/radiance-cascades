@@ -9,37 +9,37 @@
 
 namespace {
   struct CullPushConstant {
-    uint32_t indirect_id;
-    uint32_t geometries_id;
-    uint32_t primitive_id;
-    uint32_t count_id;
-    uint32_t filter_id;
+    uint64_t primitives;
+    uint64_t counts;
+    uint64_t indirect;
+    uint64_t geometries;
+    uint64_t filters;
     uint32_t geometries_count;
   };
 
   struct RasterPushConstant {
     glm::mat4 view_proj;
-    uint32_t geometries_id;
-    uint32_t materials_id;
+    uint64_t geometries;
+    uint64_t materials;
     uint32_t textures_id;
     uint32_t samplers_id;
   };
 
   struct ShadowPushConstant {
     glm::mat4 view_proj;
-    uint32_t geometries_id;
+    uint64_t geometries;
   };
 
   struct CompositePushConstant {
+    uint64_t frame_data;
+    uint64_t cascades;
+    uint64_t lights_data;
+    uint64_t lights;
     uint32_t composite_id;
-    uint32_t frame_data_id;
-    uint32_t cascades_id;
-    uint32_t lights_data_id;
     uint32_t cascaded_shadow_id;
     uint32_t shadow_sampler_id;
     uint32_t point_shadow_id;
     uint32_t spot_shadow_id;
-    uint32_t lights_id;
     uint32_t albedo_id;
     uint32_t normal_id;
     uint32_t pbr_id;
@@ -66,16 +66,6 @@ namespace {
     Textures,
   };
 
-  enum BufferDescriptors {
-    GeometriesBuffer = 0,
-    MaterialBuffer = GeometriesBuffer + Renderer3D::frames_in_flight,
-    LightsBuffer,
-    PrimitiveBuffer,
-    CountBuffer,
-    IndirectBuffer,
-    FilterBuffers,
-  };
-
   enum SamplerDescriptors {
     DefaultSampler = 0,
     ShadowSampler,
@@ -84,12 +74,6 @@ namespace {
 
   enum ImageDescriptors {
     CompositeImage = 0,
-  };
-
-  enum UBODescriptors {
-    FrameDataUBO = 0,
-    CascadedShadowsUBO = FrameDataUBO + Renderer3D::frames_in_flight,
-    LightsDataUBO = CascadedShadowsUBO + Renderer3D::frames_in_flight,
   };
 
   namespace CullFlags {
@@ -119,7 +103,7 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
   indirect_buffer_.emplace(
       device_.get_allocator(), device_.get(),
       BufferDesc{.size = indirect_size * FilterLayout::Count,
-                 .usage = vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eStorageBuffer,
+                 .usage = vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress,
                  .memory_usage = VMA_MEMORY_USAGE_AUTO,
                  .debug_name = "Indirect buffer"});
 
@@ -127,21 +111,21 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
       context_.import_buffer({.size = indirect_size * FilterLayout::Count, .state = fwrk::PhysicalState::Undefined},
                              indirect_buffer_->buffer());
 
-  count_buffer.emplace(
+  count_buffer_.emplace(
       device_.get_allocator(), device_.get(),
       BufferDesc{.size = sizeof(uint32_t) * FilterLayout::Count,
-                 .usage = vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eStorageBuffer |
-                          vk::BufferUsageFlagBits::eTransferDst,
+                 .usage = vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eTransferDst |
+                          vk::BufferUsageFlagBits::eShaderDeviceAddress,
                  .memory_usage = VMA_MEMORY_USAGE_AUTO,
                  .debug_name = "Count buffer"});
   count_id = context_.import_buffer(
       fwrk::BufferImportInfo{.size = sizeof(uint32_t) * FilterLayout::Count, .state = fwrk::PhysicalState::Undefined},
-      count_buffer->buffer());
+      count_buffer_->buffer());
 
-  constexpr auto geometries_size = sizeof(Geometry) * max_geometries;
+  geometries_size_ = sizeof(Geometry) * max_geometries;
   geometries_buffer_.emplace(device_.get_allocator(), device_.get(),
-                             BufferDesc{.size = geometries_size * frames_in_flight,
-                                        .usage = vk::BufferUsageFlagBits::eStorageBuffer,
+                             BufferDesc{.size = geometries_size_ * frames_in_flight,
+                                        .usage = vk::BufferUsageFlagBits::eShaderDeviceAddress,
                                         .memory_usage = VMA_MEMORY_USAGE_AUTO,
                                         .alloc_flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                                                        VMA_ALLOCATION_CREATE_MAPPED_BIT,
@@ -149,35 +133,30 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
 
   lights_buffer_.emplace(device_.get_allocator(), device_.get(),
                          BufferDesc{.size = sizeof(Light) * max_lights * frames_in_flight,
-                                    .usage = vk::BufferUsageFlagBits::eStorageBuffer,
+                                    .usage = vk::BufferUsageFlagBits::eShaderDeviceAddress,
                                     .memory_usage = VMA_MEMORY_USAGE_AUTO,
                                     .alloc_flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                                                    VMA_ALLOCATION_CREATE_MAPPED_BIT,
                                     .debug_name = "Lights buffer"});
 
-  constexpr auto filters_size = sizeof(CullFilter) * FilterLayout::Count;
+  filters_size_ = sizeof(CullFilter) * FilterLayout::Count;
   filter_buffer_.emplace(device_.get_allocator(), device_.get(),
-                         BufferDesc{.size = filters_size * frames_in_flight,
-                                    .usage = vk::BufferUsageFlagBits::eStorageBuffer,
+                         BufferDesc{.size = filters_size_ * frames_in_flight,
+                                    .usage = vk::BufferUsageFlagBits::eShaderDeviceAddress,
                                     .memory_usage = VMA_MEMORY_USAGE_AUTO,
                                     .alloc_flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                                                    VMA_ALLOCATION_CREATE_MAPPED_BIT,
                                     .debug_name = "Filter buffer"});
 
-  const auto ubo_alignment = device_.get_physical().getProperties().limits.minUniformBufferOffsetAlignment;
-  frame_data_ubo_size_ = (sizeof(FrameData) + ubo_alignment - 1) & ~(ubo_alignment - 1);
-  cascaded_shadows_ubo_size_ = (sizeof(CascadedShadows) + ubo_alignment - 1) & ~(ubo_alignment - 1);
-  lights_data_ubo_size_ = (sizeof(LightsData) + ubo_alignment - 1) & ~(ubo_alignment - 1);
-  constexpr auto frame_data_base = static_cast<vk::DeviceSize>(0);
-  cascades_ubo_base_ = frame_data_ubo_size_ * frames_in_flight;
-  lights_data_ubo_base_ = cascades_ubo_base_ + cascaded_shadows_ubo_size_ * frames_in_flight;
+  frame_data_base_ = static_cast<vk::DeviceSize>(0);
+  cascades_base_ = sizeof(FrameData) * frames_in_flight;
+  lights_data_base_ = cascades_base_ + sizeof(CascadedShadows) * frames_in_flight;
 
-  ubo_buffer_.emplace(
+  frame_info_buffer_.emplace(
       device_.get_allocator(), device_.get(),
       BufferDesc{}
-          .set_size(frame_data_ubo_size_ * frames_in_flight + cascaded_shadows_ubo_size_ * frames_in_flight +
-                    lights_data_ubo_size_ * frames_in_flight)
-          .set_usage(vk::BufferUsageFlagBits::eUniformBuffer)
+          .set_size((sizeof(FrameData) + sizeof(CascadedShadows) + sizeof(LightsData)) * frames_in_flight)
+          .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress)
           .set_allocate_flags(VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT)
           .set_debug_name("UBOs"));
 
@@ -199,18 +178,18 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
   auto handle_to_uint64_t = []<typename T>(T handle) -> uint64_t {
     return reinterpret_cast<uint64_t>(static_cast<T::CType>(handle));
   };
+  vk::PushConstantRange push_constant_range{vk::ShaderStageFlagBits::eAll, 0, sizeof(std::byte) * 128};
+
+  pipeline_layout_ =
+      create_pipeline_layout(device_.get(), {&bindless_descriptor_set_layout_.get(), 1}, {&push_constant_range, 1});
+
 
   {
-    vk::PushConstantRange cull_push{vk::ShaderStageFlagBits::eCompute, 0, sizeof(CullPushConstant)};
-
     const auto cull_shader = create_info.load_shader("assets:/shaders/3d/cull.spv");
     cull_shader_module_ = create_shader_module(device_.get(), cull_shader);
 
-    cull_pipeline_layout_ =
-        create_pipeline_layout(device_.get(), {&bindless_descriptor_set_layout_.get(), 1}, {&cull_push, 1});
 
-    const ComputePipelineDesc cull_pipeline_desc{.module = cull_shader_module_.get(),
-                                                 .layout = cull_pipeline_layout_.get()};
+    const ComputePipelineDesc cull_pipeline_desc{.module = cull_shader_module_.get(), .layout = pipeline_layout_.get()};
 
     cull_pipeline_ = create_compute_pipeline(device_.get(), cull_pipeline_desc);
 
@@ -219,14 +198,8 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
   }
 
   {
-    vk::PushConstantRange raster_push{vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0,
-                                      sizeof(RasterPushConstant)};
-
     const auto raster_shader = create_info.load_shader("assets:/shaders/3d/raster.spv");
     raster_shader_module_ = create_shader_module(device_.get(), raster_shader);
-
-    raster_pipeline_layout_ =
-        create_pipeline_layout(device_.get(), {&bindless_descriptor_set_layout_.get(), 1}, {&raster_push, 1});
 
     GraphicsPipelineDesc raster_pipeline_desc{};
     raster_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eVertex, raster_shader_module_.get(), "vs_main");
@@ -256,7 +229,7 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
     raster_pipeline_desc.depth_stencil.depthWriteEnable = vk::True;
     raster_pipeline_desc.depth_stencil.depthCompareOp = vk::CompareOp::eGreater;
 
-    raster_pipeline_desc.layout = raster_pipeline_layout_.get();
+    raster_pipeline_desc.layout = pipeline_layout_.get();
 
     raster_pipeline_desc.rasterization.cullMode = vk::CullModeFlagBits::eBack;
 
@@ -267,13 +240,8 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
   }
 
   {
-    vk::PushConstantRange shadow_push{vk::ShaderStageFlagBits::eVertex, 0, sizeof(ShadowPushConstant)};
-
     const auto shadow_shader = create_info.load_shader("assets:/shaders/3d/shadow.spv");
     shadow_shader_module_ = create_shader_module(device_.get(), shadow_shader);
-
-    shadow_pipeline_layout_ =
-        create_pipeline_layout(device_.get(), {&bindless_descriptor_set_layout_.get(), 1}, {&shadow_push, 1});
 
     GraphicsPipelineDesc shadow_pipeline_desc{};
     shadow_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eVertex, shadow_shader_module_.get(), "main");
@@ -292,7 +260,7 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
     shadow_pipeline_desc.depth_stencil.depthWriteEnable = vk::True;
     shadow_pipeline_desc.depth_stencil.depthCompareOp = vk::CompareOp::eLess;
 
-    shadow_pipeline_desc.layout = shadow_pipeline_layout_.get();
+    shadow_pipeline_desc.layout = pipeline_layout_.get();
 
     shadow_pipeline_desc.rasterization.depthClampEnable = vk::True;
     shadow_pipeline_desc.rasterization.depthBiasEnable = vk::True;
@@ -307,16 +275,11 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
   }
 
   {
-    vk::PushConstantRange composite_push{vk::ShaderStageFlagBits::eCompute, 0, sizeof(CompositePushConstant)};
-
     const auto composite_shader = create_info.load_shader("assets:/shaders/3d/composite.spv");
     composite_shader_module_ = create_shader_module(device_.get(), composite_shader);
 
-    composite_pipeline_layout_ =
-        create_pipeline_layout(device_.get(), {&bindless_descriptor_set_layout_.get(), 1}, {&composite_push, 1});
-
     const ComputePipelineDesc composite_pipeline_desc{.module = composite_shader_module_.get(),
-                                                      .layout = composite_pipeline_layout_.get()};
+                                                      .layout = pipeline_layout_.get()};
 
     composite_pipeline_ = create_compute_pipeline(device_.get(), composite_pipeline_desc);
 
@@ -325,13 +288,8 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
   }
 
   {
-    vk::PushConstantRange blit_push{vk::ShaderStageFlagBits::eFragment, 0, sizeof(BlitPushConstant)};
-
     const auto blit_shader = create_info.load_shader("assets:/shaders/blit.spv");
     blit_shader_module_ = create_shader_module(device_.get(), blit_shader);
-
-    blit_pipeline_layout_ =
-        create_pipeline_layout(device_.get(), {&bindless_descriptor_set_layout_.get(), 1}, {&blit_push, 1});
 
     GraphicsPipelineDesc blit_pipeline_desc{};
     blit_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eVertex, blit_shader_module_.get(), "vs_main");
@@ -342,7 +300,7 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
 
     blit_pipeline_desc.add_attachment(swapchain_.format());
 
-    blit_pipeline_desc.layout = blit_pipeline_layout_.get();
+    blit_pipeline_desc.layout = pipeline_layout_.get();
 
     blit_pipeline_ = create_graphics_pipeline(device_.get(), blit_pipeline_desc);
 
@@ -358,36 +316,12 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
 
   create_render_targets(create_info.initial_extent);
 
-  const auto ubo_buf = ubo_buffer_->buffer();
-
-  DescriptorWriter writer{};
-
-  writer.add_buffer(1, IndirectBuffer, vk::DescriptorType::eStorageBuffer, indirect_buffer_->buffer())
-      .add_buffer(1, CountBuffer, vk::DescriptorType::eStorageBuffer, count_buffer->buffer())
-      .add_buffer(1, LightsBuffer, vk::DescriptorType::eStorageBuffer, lights_buffer_->buffer())
+  DescriptorWriter{}
       .add_image(3, DefaultSampler, vk::DescriptorType::eSampler, nullptr, vk::ImageLayout::eUndefined, sampler_.get())
       .add_image(3, ShadowSampler, vk::DescriptorType::eSampler, nullptr, vk::ImageLayout::eUndefined,
-                 cascaded_shadow_sampler_.get());
+                 cascaded_shadow_sampler_.get())
+      .update(device_.get(), bindless_descriptor_set_);
 
-
-  for (uint32_t i = 0; i < frames_in_flight; i++) {
-    writer.add_buffer(4, FrameDataUBO + i, vk::DescriptorType::eUniformBuffer, ubo_buf,
-                      frame_data_base + frame_data_ubo_size_ * i, frame_data_ubo_size_);
-
-    writer.add_buffer(4, CascadedShadowsUBO + i, vk::DescriptorType::eUniformBuffer, ubo_buf,
-                      cascades_ubo_base_ + cascaded_shadows_ubo_size_ * i, cascaded_shadows_ubo_size_);
-
-    writer.add_buffer(4, LightsDataUBO + i, vk::DescriptorType::eUniformBuffer, ubo_buf,
-                      lights_data_ubo_base_ + lights_data_ubo_size_ * i, lights_data_ubo_size_);
-
-    writer.add_buffer(1, GeometriesBuffer + i, vk::DescriptorType::eStorageBuffer, geometries_buffer_->buffer(),
-                      geometries_size * i, geometries_size);
-
-    writer.add_buffer(1, FilterBuffers + i, vk::DescriptorType::eStorageBuffer, filter_buffer_->buffer(),
-                      filters_size * i, filters_size);
-  }
-
-  writer.update(device_.get(), bindless_descriptor_set_);
 
   for (uint32_t i = 0; i < frames_in_flight; i++) {
     auto* filter_mapping =
@@ -700,24 +634,25 @@ void Renderer3D::imgui_pass(vk::CommandBuffer cmd) const
 
 void Renderer3D::clear_count_pass(vk::CommandBuffer cmd) const
 {
-  cmd.fillBuffer(count_buffer->buffer(), 0, sizeof(uint32_t) * FilterLayout::Count, 0);
+  cmd.fillBuffer(count_buffer_->buffer(), 0, sizeof(uint32_t) * FilterLayout::Count, 0);
 }
 
 void Renderer3D::cull_pass(vk::CommandBuffer cmd) const
 {
+  cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, pipeline_layout_.get(), 0, 1, &bindless_descriptor_set_, 0,
+                         nullptr);
+
   cmd.bindPipeline(vk::PipelineBindPoint::eCompute, cull_pipeline_.get());
-  cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, cull_pipeline_layout_.get(), 0, 1, &bindless_descriptor_set_,
-                         0, nullptr);
 
-  const CullPushConstant push_constant{.indirect_id = IndirectBuffer,
-                                       .geometries_id = GeometriesBuffer + current_frame_,
-                                       .primitive_id = PrimitiveBuffer,
-                                       .count_id = CountBuffer,
-                                       .filter_id = FilterBuffers + current_frame_,
-                                       .geometries_count = geometries_count_};
+  const CullPushConstant push_constant{
+      .primitives = primitive_buffer_->device_address().value(),
+      .counts = count_buffer_->device_address().value(),
+      .indirect = indirect_buffer_->device_address().value(),
+      .geometries = geometries_buffer_->device_address().value() + geometries_size_ * current_frame_,
+      .filters = filter_buffer_->device_address().value() + filters_size_ * current_frame_,
+      .geometries_count = geometries_count_};
 
-  cmd.pushConstants(cull_pipeline_layout_.get(), vk::ShaderStageFlagBits::eCompute, 0, sizeof(CullPushConstant),
-                    &push_constant);
+  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(CullPushConstant), &push_constant);
 
   const uint32_t gx = (geometries_count_ + 255) / 256;
   constexpr uint32_t gy = FilterLayout::Count;
@@ -726,9 +661,10 @@ void Renderer3D::cull_pass(vk::CommandBuffer cmd) const
 
 void Renderer3D::raster_pass(vk::CommandBuffer cmd) const
 {
+  cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipeline_layout_.get(), 0, 1, &bindless_descriptor_set_, 0,
+                         nullptr);
+
   cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, raster_pipeline_.get());
-  cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, raster_pipeline_layout_.get(), 0, 1,
-                         &bindless_descriptor_set_, 0, nullptr);
 
   const vk::Viewport viewport{
       0.0f, 0.0f, static_cast<float>(info_.window_size.first), static_cast<float>(info_.window_size.second),
@@ -738,15 +674,15 @@ void Renderer3D::raster_pass(vk::CommandBuffer cmd) const
   const vk::Rect2D scissor{vk::Offset2D{0, 0}, vk::Extent2D{info_.window_size.first, info_.window_size.second}};
   cmd.setScissor(0, 1, &scissor);
 
-  const RasterPushConstant push_constant{.view_proj = info_.projection * info_.view,
-                                         .geometries_id = GeometriesBuffer + current_frame_,
-                                         .materials_id = MaterialBuffer,
-                                         .textures_id = Textures,
-                                         .samplers_id = TextureSamplers};
+  const RasterPushConstant push_constant{
+      .view_proj = info_.projection * info_.view,
+      .geometries = geometries_buffer_->device_address().value() + geometries_size_ * current_frame_,
+      .materials = material_buffer_->device_address().value(),
+      .textures_id = Textures,
+      .samplers_id = TextureSamplers};
 
-  cmd.pushConstants(raster_pipeline_layout_.get(),
-                    vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0,
-                    sizeof(RasterPushConstant), &push_constant);
+  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(RasterPushConstant),
+                    &push_constant);
 
   constexpr VkDeviceSize offset = 0;
   const auto vertex_buffer = vertex_buffer_->buffer();
@@ -760,8 +696,6 @@ void Renderer3D::raster_pass(vk::CommandBuffer cmd) const
 void Renderer3D::cascaded_shadow_pass(vk::CommandBuffer cmd) const
 {
   cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, shadow_pipeline_.get());
-  cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, shadow_pipeline_layout_.get(), 0, 1,
-                         &bindless_descriptor_set_, 0, nullptr);
 
   constexpr vk::Viewport viewport{
       0.0f, 0.0f, static_cast<float>(CascadedShadows::Resolution), static_cast<float>(CascadedShadows::Resolution),
@@ -790,10 +724,12 @@ void Renderer3D::cascaded_shadow_pass(vk::CommandBuffer cmd) const
     cmd.setDepthBias(0.0f, (filter_texels + 2.0f) / static_cast<float>(CascadedShadows::Resolution),
                      filter_texels + 1.0f);
 
-    const ShadowPushConstant push_constant{.view_proj = cascades_.world_to_shadow_clip[i],
-                                           .geometries_id = GeometriesBuffer + current_frame_};
+    const ShadowPushConstant push_constant{
+        .view_proj = cascades_.world_to_shadow_clip[i],
+        .geometries = geometries_buffer_->device_address().value() + geometries_size_ * current_frame_,
+    };
 
-    cmd.pushConstants(shadow_pipeline_layout_.get(), vk::ShaderStageFlagBits::eVertex, 0, sizeof(ShadowPushConstant),
+    cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(ShadowPushConstant),
                       &push_constant);
 
     draw_geometry(cmd, FilterLayout::cascade(i));
@@ -827,10 +763,12 @@ void Renderer3D::shadow_pass(vk::CommandBuffer cmd) const
       attachment_info.setImageView(point_shadow_views_[i * 6 + j].get());
       cmd.beginRendering(&rendering_info);
 
-      const ShadowPushConstant push_constant{.view_proj = point_shadow_view_projs_[i][j],
-                                             .geometries_id = GeometriesBuffer + current_frame_};
+      const ShadowPushConstant push_constant{
+          .view_proj = point_shadow_view_projs_[i][j],
+          .geometries = geometries_buffer_->device_address().value() + geometries_size_ * current_frame_,
+      };
 
-      cmd.pushConstants(shadow_pipeline_layout_.get(), vk::ShaderStageFlagBits::eVertex, 0, sizeof(ShadowPushConstant),
+      cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(ShadowPushConstant),
                         &push_constant);
 
       draw_geometry(cmd, FilterLayout::point_face(i, j));
@@ -849,10 +787,12 @@ void Renderer3D::shadow_pass(vk::CommandBuffer cmd) const
     attachment_info.setImageView(spot_shadow_views_[i].get());
     cmd.beginRendering(&rendering_info);
 
-    const ShadowPushConstant push_constant{.view_proj = lights_data_.spot_shadow_view_proj[i],
-                                           .geometries_id = GeometriesBuffer + current_frame_};
+    const ShadowPushConstant push_constant{
+        .view_proj = lights_data_.spot_shadow_view_proj[i],
+        .geometries = geometries_buffer_->device_address().value() + geometries_size_ * current_frame_,
+    };
 
-    cmd.pushConstants(shadow_pipeline_layout_.get(), vk::ShaderStageFlagBits::eVertex, 0, sizeof(ShadowPushConstant),
+    cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(ShadowPushConstant),
                       &push_constant);
 
     draw_geometry(cmd, FilterLayout::spot(i));
@@ -864,26 +804,29 @@ void Renderer3D::shadow_pass(vk::CommandBuffer cmd) const
 void Renderer3D::composite_pass(vk::CommandBuffer cmd) const
 {
   cmd.bindPipeline(vk::PipelineBindPoint::eCompute, composite_pipeline_.get());
-  cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, composite_pipeline_layout_.get(), 0, 1,
-                         &bindless_descriptor_set_, 0, nullptr);
 
-  const CompositePushConstant push_constant{.composite_id = CompositeImage,
-                                            .frame_data_id = FrameDataUBO + current_frame_,
-                                            .cascades_id = CascadedShadowsUBO + current_frame_,
-                                            .lights_data_id = LightsDataUBO + current_frame_,
-                                            .cascaded_shadow_id = CascadedShadowArrayTexture,
-                                            .shadow_sampler_id = ShadowSampler,
-                                            .point_shadow_id = PointShadowArrayTexture,
-                                            .spot_shadow_id = SpotShadowArrayTexture,
-                                            .lights_id = LightsBuffer,
-                                            .albedo_id = AlbedoTexture,
-                                            .normal_id = NormalTexture,
-                                            .pbr_id = PBRTexture,
-                                            .emissive_id = EmissiveTexture,
-                                            .depth_id = DepthTexture};
+  const CompositePushConstant push_constant{
+      .frame_data =
+          frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
+      .cascades =
+          frame_info_buffer_->device_address().value() + cascades_base_ + sizeof(CascadedShadows) * current_frame_,
+      .lights_data =
+          frame_info_buffer_->device_address().value() + lights_data_base_ + sizeof(LightsData) * current_frame_,
+      .lights = lights_buffer_->device_address().value(),
+      .composite_id = CompositeImage,
+      .cascaded_shadow_id = CascadedShadowArrayTexture,
+      .shadow_sampler_id = ShadowSampler,
+      .point_shadow_id = PointShadowArrayTexture,
+      .spot_shadow_id = SpotShadowArrayTexture,
+      .albedo_id = AlbedoTexture,
+      .normal_id = NormalTexture,
+      .pbr_id = PBRTexture,
+      .emissive_id = EmissiveTexture,
+      .depth_id = DepthTexture,
+  };
 
-  cmd.pushConstants(composite_pipeline_layout_.get(), vk::ShaderStageFlagBits::eCompute, 0,
-                    sizeof(CompositePushConstant), &push_constant);
+  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(CompositePushConstant),
+                    &push_constant);
 
   const uint32_t gx = (info_.window_size.first + 7) / 8;
   const uint32_t gy = (info_.window_size.second + 7) / 8;
@@ -893,8 +836,6 @@ void Renderer3D::composite_pass(vk::CommandBuffer cmd) const
 void Renderer3D::blit_pass(vk::CommandBuffer cmd) const
 {
   cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, blit_pipeline_.get());
-  cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, blit_pipeline_layout_.get(), 0, 1, &bindless_descriptor_set_,
-                         0, nullptr);
 
   const vk::Viewport viewport{0, 0, static_cast<float>(info_.window_size.first),
                               static_cast<float>(info_.window_size.second)};
@@ -909,8 +850,7 @@ void Renderer3D::blit_pass(vk::CommandBuffer cmd) const
       .exposure = glm::pi<float>() * config_.blit.exposure,
   };
 
-  cmd.pushConstants(blit_pipeline_layout_.get(), vk::ShaderStageFlagBits::eFragment, 0, sizeof(BlitPushConstant),
-                    &push_constant);
+  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(BlitPushConstant), &push_constant);
 
   cmd.draw(3, 1, 0, 0);
 }
@@ -959,7 +899,7 @@ void Renderer3D::upload_primitives()
   primitive_buffer_.emplace(
       device_.get_allocator(), device_.get(),
       BufferDesc{.size = primitive_size,
-                 .usage = vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eStorageBuffer,
+                 .usage = vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eShaderDeviceAddress,
                  .memory_usage = VMA_MEMORY_USAGE_AUTO,
                  .debug_name = "Primitive Buffer"});
 
@@ -983,10 +923,6 @@ void Renderer3D::upload_primitives()
     info.setDstBuffer(primitive_buffer_->buffer());
     cmd.copyBuffer2(&info);
   });
-
-  DescriptorWriter{}
-      .add_buffer(1, PrimitiveBuffer, vk::DescriptorType::eStorageBuffer, primitive_buffer_->buffer())
-      .update(device_.get(), bindless_descriptor_set_);
 }
 
 void Renderer3D::upload_geometry()
@@ -1055,7 +991,7 @@ void Renderer3D::upload_lights()
   lights_data_.shadow_near = glm::vec2(0.01f, 0.0f);
 
   std::memcpy(
-      ubo_buffer_->get_mapped_data<std::byte>() + lights_data_ubo_base_ + lights_data_ubo_size_ * current_frame_,
+      frame_info_buffer_->get_mapped_data<std::byte>() + lights_data_base_ + sizeof(LightsData) * current_frame_,
       &lights_data_, sizeof(LightsData));
 }
 
@@ -1075,7 +1011,7 @@ void Renderer3D::upload_materials()
   material_buffer_.emplace(
       device_.get_allocator(), device_.get(),
       BufferDesc{.size = material_size,
-                 .usage = vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eStorageBuffer,
+                 .usage = vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eShaderDeviceAddress,
                  .memory_usage = VMA_MEMORY_USAGE_AUTO,
                  .debug_name = "Material buffer"});
 
@@ -1089,10 +1025,6 @@ void Renderer3D::upload_materials()
     info.setRegions(region);
     cmd.copyBuffer2(&info);
   });
-
-  DescriptorWriter{}
-      .add_buffer(1, MaterialBuffer, vk::DescriptorType::eStorageBuffer, material_buffer_->buffer())
-      .update(device_.get(), bindless_descriptor_set_);
 }
 
 void Renderer3D::update_filters() const
@@ -1126,7 +1058,7 @@ void Renderer3D::update_frame_data()
   frame_data_.ambient_indirect = config_.lighting.ambient_indirect;
   frame_data_.inv_view_proj = glm::inverse(info_.projection * info_.view);
   frame_data_.camera_pos = -glm::vec3(info_.view[3]) * glm::mat3(info_.view);
-  std::memcpy(ubo_buffer_->get_mapped_data<std::byte>() + frame_data_ubo_size_ * current_frame_, &frame_data_,
+  std::memcpy(frame_info_buffer_->get_mapped_data<std::byte>() + sizeof(FrameData) * current_frame_, &frame_data_,
               sizeof(FrameData));
 }
 
@@ -1350,7 +1282,7 @@ void Renderer3D::draw_geometry(vk::CommandBuffer cmd, const uint32_t filter) con
   constexpr auto stride = sizeof(vk::DrawIndexedIndirectCommand);
   const vk::DeviceSize indirect_offset = filter * max_geometries * stride;
   const vk::DeviceSize count_offset = filter * sizeof(uint32_t);
-  cmd.drawIndexedIndirectCount(indirect_buffer_->buffer(), indirect_offset, count_buffer->buffer(), count_offset,
+  cmd.drawIndexedIndirectCount(indirect_buffer_->buffer(), indirect_offset, count_buffer_->buffer(), count_offset,
                                std::min<uint32_t>(geometries_count_, max_geometries), stride);
 }
 
@@ -1454,7 +1386,7 @@ void Renderer3D::update_cascades()
   cascades_.blend = CascadedShadows::Blend;
 
   std::memcpy(
-      ubo_buffer_->get_mapped_data<std::byte>() + cascades_ubo_base_ + cascaded_shadows_ubo_size_ * current_frame_,
+      frame_info_buffer_->get_mapped_data<std::byte>() + cascades_base_ + sizeof(CascadedShadows) * current_frame_,
       &cascades_, sizeof(CascadedShadows));
 }
 

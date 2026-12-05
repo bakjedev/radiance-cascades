@@ -1,22 +1,5 @@
 #include "common.slang"
 
-struct PushConstant {
-    uint composite_id;
-    uint frame_data_id;
-    uint cascades_id;
-    uint lights_data_id;
-    uint cascaded_shadow_id;
-    uint shadow_sampler_id;
-    uint point_shadow_id;
-    uint spot_shadow_id;
-    uint lights_id;
-    uint albedo_id;
-    uint normal_id;
-    uint pbr_id;
-    uint emissive_id;
-    uint depth_id;
-}
-
 struct LightsData {
     float4x4 spot_shadow_view_proj[4];
     float4 spot_params[4];
@@ -53,12 +36,27 @@ struct Fragment {
     float ao;
 }
 
+struct PushConstant {
+    FrameData* frame_data;
+    Cascades* cascades;
+    LightsData* lights_data;
+    Light* lights;
+    uint composite_id;
+    uint cascaded_shadow_id;
+    uint shadow_sampler_id;
+    uint point_shadow_id;
+    uint spot_shadow_id;
+    uint albedo_id;
+    uint normal_id;
+    uint pbr_id;
+    uint emissive_id;
+    uint depth_id;
+}
+
 [[vk::binding(0, 0)]] RWTexture2D<float4> storageImagesF[];
-[[vk::binding(1, 0)]] StructuredBuffer<Light> lightBuffers[];
 [[vk::binding(2, 0)]] Texture2D textures[];
 [[vk::binding(2, 0)]] Texture2DArray textureArrays[];
 [[vk::binding(2, 0)]] TextureCubeArray textureCubeArrays[];
-[[vk::binding(4, 0)]] ConstantBuffer<FrameData> frameDataUBOs[];
 [[vk::binding(4, 0)]] ConstantBuffer<Cascades> cascadesUBOs[];
 [[vk::binding(4, 0)]] ConstantBuffer<LightsData> lightsUBOs[];
 [[vk::binding(3, 0)]] SamplerComparisonState shadowSamplers[];
@@ -317,11 +315,10 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uniform PushConstant pc)
         return;
     }
 
-    FrameData frame_data = frameDataUBOs[pc.frame_data_id];
     float2 uv = (float2(local) + 0.5) / float2(size);
     float2 ndc_xy = uv * 2.0 - 1.0;
     float4 clip = float4(ndc_xy, depth, 1.0);
-    float4 world = mul(frame_data.inv_view_proj, clip);
+    float4 world = mul(pc.frame_data.inv_view_proj, clip);
     world.xyz /= world.w;
 
     float4 albedo = textures[pc.albedo_id].Load(pixel);
@@ -331,7 +328,7 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uniform PushConstant pc)
 
     Fragment fragment;
     fragment.normal = oct_decode(normal_encoded);
-    fragment.dir = normalize(frame_data.camera_pos - world.xyz);
+    fragment.dir = normalize(pc.frame_data.camera_pos - world.xyz);
     fragment.color = albedo.rgb;
     fragment.metallic = pbr.r;
     fragment.roughness = clamp(pbr.g, 0.045, 1.0);
@@ -339,44 +336,43 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uniform PushConstant pc)
 
     float3 color = 0.0;
 
-    float n_dot_l = saturate(dot(fragment.normal, frame_data.sun_dir));
-    float visibility = n_dot_l > 0.0 ? cascade_visibility(cascadesUBOs[pc.cascades_id],
+    float n_dot_l = saturate(dot(fragment.normal, pc.frame_data.sun_dir));
+    float visibility = n_dot_l > 0.0 ? cascade_visibility(*pc.cascades,
                                                  textureArrays[pc.cascaded_shadow_id],
                                                  shadowSamplers[pc.shadow_sampler_id],
                                                  world.xyz, fragment.normal, float2(local)) : 0.0;
 
-    color += evaluate_brdf(fragment, frame_data.sun_dir) * frame_data.sun_color * frame_data.sun_intensity * visibility;
+    color += evaluate_brdf(fragment, pc.frame_data.sun_dir) * pc.frame_data.sun_color * pc.frame_data.sun_intensity * visibility;
 
-    LightsData lights_data = lightsUBOs[pc.lights_data_id];
-    for (uint i = 0; i < lights_data.point_light_count; ++i) {
-        Light light = lightBuffers[pc.lights_id][lights_data.point_lights_base + i];
+    for (uint i = 0; i < pc.lights_data.point_light_count; ++i) {
+        Light light = pc.lights[pc.lights_data.point_lights_base + i];
 
         LightingInfo info;
         if (!evaluate_lighting(light, world.xyz, fragment.normal, false, info)) continue;
 
         float visibility = 1.0;
-        if (i < lights_data.point_shadow_count) {
+        if (i < pc.lights_data.point_shadow_count) {
             visibility = point_visibility(textureCubeArrays[pc.point_shadow_id],
                                             shadowSamplers[pc.shadow_sampler_id],
                                                         i, light, world.xyz,
                                                         fragment.normal,
-                                                        info.distance, lights_data.shadow_near.x, float2(local));
+                                                        info.distance, pc.lights_data.shadow_near.x, float2(local));
         }
         
         color += evaluate_brdf(fragment, info.dir) * light.radiance * info.attenuation * visibility;
     }
 
-    for (uint i = 0; i < lights_data.spot_light_count; ++i){
-        Light light = lightBuffers[pc.lights_id][lights_data.spot_lights_base + i];
+    for (uint i = 0; i < pc.lights_data.spot_light_count; ++i){
+        Light light = pc.lights[pc.lights_data.spot_lights_base + i];
 
         LightingInfo info;
         if (!evaluate_lighting(light, world.xyz, fragment.normal, true, info)) continue;
 
         float visibility = 1.0;
-        if (i < lights_data.spot_shadow_count) {
+        if (i < pc.lights_data.spot_shadow_count) {
             visibility = spot_visibility(textureArrays[pc.spot_shadow_id],
                                             shadowSamplers[pc.shadow_sampler_id],
-                                                        i, lights_data.spot_shadow_view_proj[i], lights_data.spot_params[i].x,
+                                                        i, pc.lights_data.spot_shadow_view_proj[i], pc.lights_data.spot_params[i].x,
                                                         world.xyz, fragment.normal,
                                                         info.distance, float2(local));
         }
@@ -384,7 +380,7 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uniform PushConstant pc)
         color += evaluate_brdf(fragment, info.dir) * light.radiance * info.attenuation * visibility;
     }
 
-    color += evaluate_ambient(fragment, frame_data.ambient, frame_data.ambient_indirect);
+    color += evaluate_ambient(fragment, pc.frame_data.ambient, pc.frame_data.ambient_indirect);
 
     color += emissive;
 

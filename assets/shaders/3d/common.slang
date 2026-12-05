@@ -3,11 +3,15 @@ static const float PI = 3.14159265359;
 struct FrameData {
     float4x4 inv_view_proj;
     float3 camera_pos;
+    float pad_0;
     float3 sun_dir;
+    float pad_1;
     float3 sun_color;
     float sun_intensity;
     float3 ambient;
+    float pad_2;
     float3 ambient_indirect;
+    float pad_3;
 }
 
 struct Geometry {
@@ -16,6 +20,7 @@ struct Geometry {
     uint primitive;
     uint material;
     uint flags;
+    uint pad;
 }
 
 struct Cascades {
@@ -24,4 +29,5 @@ struct Cascades {
     float4 filter_radius_per_texel;
     float inv_res;
     float blend;
+    float2 pad;
 }

@@ -14,10 +14,13 @@ RenderBackend::RenderBackend(const RendererCreateInfo& create_info) :
   }
 
   submit_semaphores_.resize(swapchain_.image_count());
-  constexpr vk::SemaphoreCreateInfo semaphore_create_info{};
   for (auto& semaphore: submit_semaphores_) {
-    semaphore = device_.get().createSemaphoreUnique(semaphore_create_info);
+    semaphore = device_.get().createSemaphoreUnique({});
   }
+
+  vk::SemaphoreTypeCreateInfo semaphore_type_info{vk::SemaphoreType::eTimeline, 0};
+  const vk::SemaphoreCreateInfo semaphore_create_info{{}, &semaphore_type_info};
+  in_flight_semaphore_ = device_.get().createSemaphoreUnique(semaphore_create_info);
 
   constexpr vk::SamplerCreateInfo sampler_info{};
   sampler_ = device_.get().createSamplerUnique(sampler_info);
@@ -99,9 +102,10 @@ bool RenderBackend::begin_frame(const vk::Extent2D extent)
   if (extent.width == 0 || extent.height == 0) return false;
   const Frame& frame = frames_.at(current_frame_);
 
-  vk::Result result = device_.get().waitForFences(frame.in_flight.get(), vk::True, UINT64_MAX);
+  const vk::SemaphoreWaitInfo wait_info{{}, in_flight_semaphore_.get(), frame.timeline_value};
+  const vk::Result result = device_.get().waitSemaphores(&wait_info, UINT64_MAX);
   if (result != vk::Result::eSuccess) {
-    throw std::runtime_error("Failed to wait for fences: " + vk::to_string(result));
+    throw std::runtime_error("Failed to wait for timeline semaphore: " + vk::to_string(result));
   }
 
   if (needs_recreate_ || extent != swapchain_.extent()) {
@@ -122,7 +126,6 @@ bool RenderBackend::begin_frame(const vk::Extent2D extent)
   context_.update_proxy(swapchain_proxy_, swapchain_imports_.at(image_index_));
   context_.update_resource_tracked_state(
       swapchain_proxy_, {VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_IMAGE_LAYOUT_UNDEFINED});
-  device_.get().resetFences(frame.in_flight.get());
 
   device_.get().resetCommandPool(frame.command_pool.get());
   frame.command_buffer->begin({vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
@@ -136,26 +139,31 @@ void RenderBackend::execute_frame()
 
 void RenderBackend::end_frame()
 {
-  const Frame& frame = frames_.at(current_frame_);
+  Frame& frame = frames_.at(current_frame_);
   frame.command_buffer->end();
+
+  frame.timeline_value = ++timeline_counter_;
 
   vk::SemaphoreSubmitInfo wait_semaphore{};
   wait_semaphore.setSemaphore(frame.image_available.get());
   wait_semaphore.setStageMask(vk::PipelineStageFlagBits2::eColorAttachmentOutput);
 
-  vk::SemaphoreSubmitInfo signal_semaphore{};
-  signal_semaphore.setSemaphore(submit_semaphores_.at(image_index_).get());
-  signal_semaphore.setStageMask(vk::PipelineStageFlagBits2::eAllCommands);
+  std::array<vk::SemaphoreSubmitInfo, 2> signal_semaphores{};
+  signal_semaphores[0].setSemaphore(submit_semaphores_.at(image_index_).get());
+  signal_semaphores[0].setStageMask(vk::PipelineStageFlagBits2::eAllCommands);
+  signal_semaphores[1].setSemaphore(in_flight_semaphore_.get());
+  signal_semaphores[1].setValue(frame.timeline_value);
+  signal_semaphores[1].setStageMask(vk::PipelineStageFlagBits2::eAllCommands);
 
   vk::CommandBufferSubmitInfo command_buffer_info{};
   command_buffer_info.setCommandBuffer(frame.command_buffer.get());
 
   vk::SubmitInfo2 submit_info{};
   submit_info.setWaitSemaphoreInfos(wait_semaphore);
-  submit_info.setSignalSemaphoreInfos(signal_semaphore);
+  submit_info.setSignalSemaphoreInfos(signal_semaphores);
   submit_info.setCommandBufferInfos(command_buffer_info);
 
-  device_.get_queue().submit2(submit_info, frame.in_flight.get());
+  device_.get_queue().submit2(submit_info);
 
   if (!swapchain_.present(device_.get_queue(), image_index_, submit_semaphores_.at(image_index_).get())) {
     needs_recreate_ = true;

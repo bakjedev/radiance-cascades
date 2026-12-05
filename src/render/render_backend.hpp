@@ -33,6 +33,7 @@ protected:
   Swapchain swapchain_;
   std::array<Frame, frames_in_flight> frames_;
   std::vector<vk::UniqueSemaphore> submit_semaphores_;
+  vk::UniqueSemaphore in_flight_semaphore_;
   fwrk::Context context_;
   ImmediateSubmit immediate_;
 
@@ -53,6 +54,7 @@ protected:
 
   fwrk::ResourceID swapchain_proxy_;
 
+  uint64_t timeline_counter_{};
   uint32_t current_frame_{};
 
   bool should_compile_ = true;

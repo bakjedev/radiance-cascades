@@ -7,7 +7,7 @@ struct Frame {
   vk::UniqueCommandPool command_pool;
   vk::UniqueCommandBuffer command_buffer;
   vk::UniqueSemaphore image_available;
-  vk::UniqueFence in_flight;
+  uint64_t timeline_value;
 };
 
 void create_frame(Frame& frame, const Device& device);

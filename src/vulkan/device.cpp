@@ -61,7 +61,9 @@ bool Device::is_device_suitable(const vk::PhysicalDevice& device)
       !features.get<vk::PhysicalDeviceVulkan12Features>().descriptorBindingStorageBufferUpdateAfterBind ||
       !features.get<vk::PhysicalDeviceVulkan12Features>().shaderStorageImageArrayNonUniformIndexing ||
       !features.get<vk::PhysicalDeviceVulkan12Features>().runtimeDescriptorArray ||
-      !features.get<vk::PhysicalDeviceVulkan12Features>().drawIndirectCount) {
+      !features.get<vk::PhysicalDeviceVulkan12Features>().drawIndirectCount ||
+      !features.get<vk::PhysicalDeviceVulkan12Features>().timelineSemaphore ||
+      !features.get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress) {
     return false;
   }
 
@@ -142,6 +144,8 @@ void Device::create_device()
   feature_chain.get<vk::PhysicalDeviceVulkan12Features>().runtimeDescriptorArray = vk::True;
   feature_chain.get<vk::PhysicalDeviceVulkan12Features>().shaderStorageImageArrayNonUniformIndexing = vk::True;
   feature_chain.get<vk::PhysicalDeviceVulkan12Features>().drawIndirectCount = vk::True;
+  feature_chain.get<vk::PhysicalDeviceVulkan12Features>().timelineSemaphore = vk::True;
+  feature_chain.get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress = vk::True;
 
   feature_chain.get<vk::PhysicalDeviceFeatures2>().features.shaderStorageImageReadWithoutFormat = vk::True;
   feature_chain.get<vk::PhysicalDeviceFeatures2>().features.shaderStorageImageWriteWithoutFormat = vk::True;
@@ -168,7 +172,7 @@ void Device::create_allocator(vk::Instance instance)
   info.physicalDevice = physical_device_;
   info.device = device_.get();
   info.instance = instance;
-  info.flags = VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+  info.flags = VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT | VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
 
   if (vmaCreateAllocator(&info, &allocator_) != VK_SUCCESS) {
     throw std::runtime_error("Failed to create Vulkan Memory Allocator");

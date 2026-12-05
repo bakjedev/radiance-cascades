@@ -166,69 +166,70 @@ private:
   RenderInfo info_{};
   Renderer3DConfig config_{};
 
-  uint32_t point_shadow_count_{};
-  uint32_t spot_shadow_count_{};
-  std::array<std::array<glm::mat4, 6>, max_point_shadows> point_shadow_view_projs_{};
+  std::vector<Vertex> vertices_;
+  std::vector<uint32_t> indices_;
+  std::vector<Primitive> primitives_;
+  bool upload_primitives_ = false;
 
-  std::vector<vk::UniqueSampler> samplers_;
   std::vector<Material> materials_;
   bool upload_materials_ = false;
 
   std::vector<GeometrySubmission> geometry_submissions_;
   uint32_t geometries_count_{};
+  vk::DeviceSize geometries_size_{};
 
-  std::vector<Vertex> vertices_;
-  std::vector<uint32_t> indices_;
-  std::vector<Primitive> primitives_;
+  vk::DeviceSize filters_size_{};
+
+  uint32_t point_shadow_count_{};
+  uint32_t spot_shadow_count_{};
+  std::array<std::array<glm::mat4, 6>, max_point_shadows> point_shadow_view_projs_{};
+  std::vector<Light> point_lights_;
+  std::vector<Light> spot_lights_;
+
+  FrameData frame_data_{};
+  CascadedShadows cascades_{};
+  LightsData lights_data_{};
+
+  vk::DeviceSize frame_data_base_{};
+  vk::DeviceSize cascades_base_{};
+  vk::DeviceSize lights_data_base_;
+
+  std::vector<vk::UniqueSampler> samplers_;
+  vk::UniqueSampler cascaded_shadow_sampler_;
+
   std::optional<Buffer> vertex_buffer_;
   std::optional<Buffer> index_buffer_;
   std::optional<Buffer> primitive_buffer_;
-  bool upload_primitives_ = false;
 
   std::optional<Buffer> material_buffer_;
 
-  std::optional<Buffer> indirect_buffer_;
-  fwrk::ResourceID indirect_id;
   std::optional<Buffer> geometries_buffer_;
 
   std::optional<Buffer> filter_buffer_;
 
-  std::optional<Buffer> count_buffer;
+  std::optional<Buffer> indirect_buffer_;
+  fwrk::ResourceID indirect_id;
+  std::optional<Buffer> count_buffer_;
   fwrk::ResourceID count_id;
 
-  std::vector<Light> point_lights_;
-  std::vector<Light> spot_lights_;
   std::optional<Buffer> lights_buffer_;
 
-  std::optional<Buffer> ubo_buffer_;
-  FrameData frame_data_{};
-  CascadedShadows cascades_{};
-  LightsData lights_data_{};
-  vk::DeviceSize frame_data_ubo_size_{};
-  vk::DeviceSize cascaded_shadows_ubo_size_{};
-  vk::DeviceSize lights_data_ubo_size_;
-  vk::DeviceSize cascades_ubo_base_{};
-  vk::DeviceSize lights_data_ubo_base_;
+  std::optional<Buffer> frame_info_buffer_;
 
-  vk::UniqueSampler cascaded_shadow_sampler_;
+  vk::UniquePipelineLayout pipeline_layout_;
 
-  vk::UniquePipelineLayout cull_pipeline_layout_;
   vk::UniqueShaderModule cull_shader_module_;
   vk::UniquePipeline cull_pipeline_;
 
-  vk::UniquePipelineLayout raster_pipeline_layout_;
   vk::UniqueShaderModule raster_shader_module_;
   vk::UniquePipeline raster_pipeline_;
 
-  vk::UniquePipelineLayout shadow_pipeline_layout_;
   vk::UniqueShaderModule shadow_shader_module_;
   vk::UniquePipeline shadow_pipeline_;
 
-  vk::UniquePipelineLayout composite_pipeline_layout_;
   vk::UniqueShaderModule composite_shader_module_;
   vk::UniquePipeline composite_pipeline_;
 
-  vk::UniquePipelineLayout blit_pipeline_layout_;
   vk::UniqueShaderModule blit_shader_module_;
   vk::UniquePipeline blit_pipeline_;
 
