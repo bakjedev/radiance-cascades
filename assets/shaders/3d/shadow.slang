@@ -1,4 +1,4 @@
-#include "common.slang"
+import common_3d;
 
 struct VSInput {
     float3 pos : POSITION;

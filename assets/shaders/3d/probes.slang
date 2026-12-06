@@ -1,5 +1,5 @@
 import hash_table;
-#include "common.slang"
+import common_3d;
 
 struct PushConstant {
     HashTable table;

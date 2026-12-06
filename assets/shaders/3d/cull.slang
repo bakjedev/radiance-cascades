@@ -1,4 +1,4 @@
-#include "common.slang"
+import common_3d;
 
 struct Command {
     uint index_count;

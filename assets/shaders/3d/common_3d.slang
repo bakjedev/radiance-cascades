@@ -1,0 +1,35 @@
+module common_3d;
+
+public static const float PI = 3.14159265359;
+
+public struct FrameData {
+    public float4x4 inv_view_proj;
+    public float3 camera_pos;
+    public float pad_0;
+    public float3 sun_dir;
+    public float pad_1;
+    public float3 sun_color;
+    public float sun_intensity;
+    public float3 ambient;
+    public float pad_2;
+    public float3 ambient_indirect;
+    public float pad_3;
+}
+
+public struct Geometry {
+    public float4x4 transform;
+    public float4 bounds;
+    public uint primitive;
+    public uint material;
+    public uint flags;
+    public uint pad;
+}
+
+public struct Cascades {
+    public float4x4 world_to_shadow_clip[4];
+    public float4 world_units_per_texel;
+    public float4 filter_radius_per_texel;
+    public float inv_res;
+    public float blend;
+    public float2 pad;
+}

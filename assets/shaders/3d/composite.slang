@@ -1,4 +1,4 @@
-#include "common.slang"
+import common_3d;
 
 struct LightsData {
     float4x4 spot_shadow_view_proj[4];
