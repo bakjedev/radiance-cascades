@@ -114,13 +114,13 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
   create_pipelines(create_info);
   initialize_filters();
 
-  test_table_.emplace(device_, 1920 * 1080 / 10 * 4);
-  table_entries_id_ =
-      context_.import_buffer({.size = test_table_->get_entry_buffer().size(), .state = fwrk::PhysicalState::Undefined},
-                             test_table_->get_entry_buffer().buffer());
-  table_counter_id_ = context_.import_buffer(
-      {.size = test_table_->get_counter_buffer().size(), .state = fwrk::PhysicalState::Undefined},
-      test_table_->get_counter_buffer().buffer());
+  test_table_.emplace(device_, 1920 * 1080 / 10);
+  table_entries_id_ = context_.import_buffer({.size = vk::WholeSize, .state = fwrk::PhysicalState::Undefined},
+                                             test_table_->get_entry_buffer().buffer());
+  table_counter_id_ = context_.import_buffer({.size = vk::WholeSize, .state = fwrk::PhysicalState::Undefined},
+                                             test_table_->get_counter_buffer().buffer());
+  table_keys_id_ = context_.import_buffer({.size = vk::WholeSize, .state = fwrk::PhysicalState::Undefined},
+                                          test_table_->get_keys_buffer().buffer());
 }
 
 Renderer3D::~Renderer3D() { device_.get().waitIdle(); }
@@ -289,18 +289,14 @@ void Renderer3D::compile()
 
   update_descriptors();
 
-  graph.add_compute_pass("Clear Count")
-      .set_buffer_transfer_dst({.resource = {.id = count_id}})
-      .set_execute([this](vk::CommandBuffer cmd) { clear_count_pass(cmd); });
-
   graph.add_compute_pass("Cull")
-      .set_storage_buffer_write({.resource = {.id = count_id}})
-      .set_storage_buffer_write({.resource = {.id = indirect_id}})
+      .set_buffer_transfer_dst({.resource = {.id = count_id_}}) // storage write inside pass
+      .set_storage_buffer_write({.resource = {.id = indirect_id_}})
       .set_execute([this](vk::CommandBuffer cmd) { cull_pass(cmd); });
 
   graph.add_graphics_pass("Raster")
-      .set_indirect_buffer_input({.resource = {.id = count_id}})
-      .set_indirect_buffer_input({.resource = {.id = indirect_id}})
+      .set_indirect_buffer_input({.resource = {.id = count_id_}})
+      .set_indirect_buffer_input({.resource = {.id = indirect_id_}})
       .set_color_attachment(
           {.resource = {.id = albedo_id_}, .load_op = fwrk::LoadOp::Clear, .store_op = fwrk::StoreOp::Store})
       .set_color_attachment(
@@ -314,8 +310,8 @@ void Renderer3D::compile()
       .set_execute([this](vk::CommandBuffer cmd) { raster_pass(cmd); });
 
   graph.add_graphics_pass("Cascaded shadows")
-      .set_indirect_buffer_input({.resource = {.id = count_id}})
-      .set_indirect_buffer_input({.resource = {.id = indirect_id}})
+      .set_indirect_buffer_input({.resource = {.id = count_id_}})
+      .set_indirect_buffer_input({.resource = {.id = indirect_id_}})
       .set_depth_attachment({.resource = {.id = cascaded_shadow_id_},
                              .load_op = fwrk::LoadOp::Clear,
                              .store_op = fwrk::StoreOp::Store,
@@ -325,8 +321,8 @@ void Renderer3D::compile()
       .set_execute([this](vk::CommandBuffer cmd) { cascaded_shadow_pass(cmd); });
 
   graph.add_graphics_pass("Punctual shadows")
-      .set_indirect_buffer_input({.resource = {.id = count_id}})
-      .set_indirect_buffer_input({.resource = {.id = indirect_id}})
+      .set_indirect_buffer_input({.resource = {.id = count_id_}})
+      .set_indirect_buffer_input({.resource = {.id = indirect_id_}})
       .set_depth_attachment({.resource = {.id = point_shadow_id_},
                              .load_op = fwrk::LoadOp::Clear,
                              .store_op = fwrk::StoreOp::Store,
@@ -340,14 +336,10 @@ void Renderer3D::compile()
       .set_should_render(false) // begin and end rendering manually
       .set_execute([this](vk::CommandBuffer cmd) { shadow_pass(cmd); });
 
-  graph.add_compute_pass("Clear probes")
-      .set_buffer_transfer_dst({.resource = {.id = table_entries_id_}})
-      .set_buffer_transfer_dst({.resource = {.id = table_counter_id_}})
-      .set_execute([this](vk::CommandBuffer cmd) { clear_probes_pass(cmd); });
-
   graph.add_compute_pass("Create probes")
-      .set_storage_buffer_write({.resource = {.id = table_entries_id_}})
-      .set_storage_buffer_write({.resource = {.id = table_counter_id_}})
+      .set_buffer_transfer_dst({.resource = {.id = table_entries_id_}}) // |
+      .set_buffer_transfer_dst({.resource = {.id = table_counter_id_}}) // |
+      .set_buffer_transfer_dst({.resource = {.id = table_keys_id_}}) //    | all set to storage write inside pass
       .set_execute([this](vk::CommandBuffer cmd) { probes_pass(cmd); });
 
   graph.add_compute_pass("Composite")
@@ -387,13 +379,24 @@ void Renderer3D::imgui_pass(vk::CommandBuffer cmd) const
   ImGui_ImplVulkan_RenderDrawData(info_.imgui_draw_data, cmd);
 }
 
-void Renderer3D::clear_count_pass(vk::CommandBuffer cmd) const
+void Renderer3D::cull_pass(vk::CommandBuffer cmd)
 {
   cmd.fillBuffer(count_buffer_->buffer(), 0, sizeof(uint32_t) * FilterLayout::Count, 0);
-}
 
-void Renderer3D::cull_pass(vk::CommandBuffer cmd) const
-{
+  const auto barrier = vk::BufferMemoryBarrier2{}
+                           .setSrcStageMask(vk::PipelineStageFlagBits2::eTransfer)
+                           .setSrcAccessMask(vk::AccessFlagBits2::eTransferWrite)
+                           .setDstStageMask(vk::PipelineStageFlagBits2::eComputeShader)
+                           .setDstAccessMask(vk::AccessFlagBits2::eShaderStorageWrite)
+                           .setSrcQueueFamilyIndex(vk::QueueFamilyIgnored)
+                           .setDstQueueFamilyIndex(vk::QueueFamilyIgnored)
+                           .setSize(count_buffer_->size())
+                           .setOffset(0)
+                           .setBuffer(count_buffer_->buffer());
+  cmd.pipelineBarrier2(vk::DependencyInfo{}.setBufferMemoryBarriers(barrier));
+  context_.update_resource_tracked_state(
+      count_id_, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+
   cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, pipeline_layout_.get(), 0, 1, &bindless_descriptor_set_, 0,
                          nullptr);
 
@@ -492,10 +495,33 @@ void Renderer3D::cascaded_shadow_pass(vk::CommandBuffer cmd) const
   }
 }
 
-void Renderer3D::clear_probes_pass(vk::CommandBuffer cmd) const { test_table_->clear(cmd); }
-
-void Renderer3D::probes_pass(vk::CommandBuffer cmd) const
+void Renderer3D::probes_pass(vk::CommandBuffer cmd)
 {
+  test_table_->clear(cmd);
+
+  const auto entries_barrier = vk::BufferMemoryBarrier2{}
+                                   .setSrcStageMask(vk::PipelineStageFlagBits2::eTransfer)
+                                   .setSrcAccessMask(vk::AccessFlagBits2::eTransferWrite)
+                                   .setDstStageMask(vk::PipelineStageFlagBits2::eComputeShader)
+                                   .setDstAccessMask(vk::AccessFlagBits2::eShaderStorageWrite)
+                                   .setSrcQueueFamilyIndex(vk::QueueFamilyIgnored)
+                                   .setDstQueueFamilyIndex(vk::QueueFamilyIgnored)
+                                   .setSize(vk::WholeSize)
+                                   .setOffset(0)
+                                   .setBuffer(test_table_->get_entry_buffer().buffer());
+  auto counter_barrier = entries_barrier;
+  counter_barrier.setBuffer(test_table_->get_counter_buffer().buffer());
+  auto keys_barrier = entries_barrier;
+  keys_barrier.setBuffer(test_table_->get_keys_buffer().buffer());
+  std::array barriers{entries_barrier, counter_barrier, keys_barrier};
+  cmd.pipelineBarrier2(vk::DependencyInfo{}.setBufferMemoryBarriers(barriers));
+  context_.update_resource_tracked_state(
+      table_entries_id_, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+  context_.update_resource_tracked_state(
+      table_counter_id_, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+  context_.update_resource_tracked_state(
+      table_keys_id_, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+
   cmd.bindPipeline(vk::PipelineBindPoint::eCompute, probes_pipeline_.get());
 
   const ProbesPushConstant push_constant{
@@ -947,7 +973,7 @@ void Renderer3D::create_buffers()
                  .memory_usage = VMA_MEMORY_USAGE_AUTO,
                  .debug_name = "Indirect buffer"});
 
-  indirect_id =
+  indirect_id_ =
       context_.import_buffer({.size = indirect_size * FilterLayout::Count, .state = fwrk::PhysicalState::Undefined},
                              indirect_buffer_->buffer());
 
@@ -958,7 +984,7 @@ void Renderer3D::create_buffers()
                           vk::BufferUsageFlagBits::eShaderDeviceAddress,
                  .memory_usage = VMA_MEMORY_USAGE_AUTO,
                  .debug_name = "Count buffer"});
-  count_id = context_.import_buffer(
+  count_id_ = context_.import_buffer(
       fwrk::BufferImportInfo{.size = sizeof(uint32_t) * FilterLayout::Count, .state = fwrk::PhysicalState::Undefined},
       count_buffer_->buffer());
 

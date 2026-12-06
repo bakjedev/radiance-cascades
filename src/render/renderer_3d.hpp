@@ -201,6 +201,7 @@ private:
   std::optional<GpuHashTable> test_table_;
   fwrk::ResourceID table_entries_id_;
   fwrk::ResourceID table_counter_id_;
+  fwrk::ResourceID table_keys_id_;
 
   std::optional<Buffer> vertex_buffer_;
   std::optional<Buffer> index_buffer_;
@@ -213,9 +214,9 @@ private:
   std::optional<Buffer> filter_buffer_;
 
   std::optional<Buffer> indirect_buffer_;
-  fwrk::ResourceID indirect_id;
+  fwrk::ResourceID indirect_id_;
   std::optional<Buffer> count_buffer_;
-  fwrk::ResourceID count_id;
+  fwrk::ResourceID count_id_;
 
   std::optional<Buffer> lights_buffer_;
 
@@ -281,13 +282,11 @@ private:
   void compile();
 
   void imgui_pass(vk::CommandBuffer cmd) const;
-  void clear_count_pass(vk::CommandBuffer cmd) const;
-  void cull_pass(vk::CommandBuffer cmd) const;
+  void cull_pass(vk::CommandBuffer cmd);
   void raster_pass(vk::CommandBuffer cmd) const;
   void shadow_pass(vk::CommandBuffer cmd) const;
   void cascaded_shadow_pass(vk::CommandBuffer cmd) const;
-  void clear_probes_pass(vk::CommandBuffer cmd) const;
-  void probes_pass(vk::CommandBuffer cmd) const;
+  void probes_pass(vk::CommandBuffer cmd);
   void composite_pass(vk::CommandBuffer cmd) const;
   void blit_pass(vk::CommandBuffer cmd) const;
 

@@ -11,6 +11,7 @@ public struct Entry {
 public struct HashTable {
     Entry* entries;
     Atomic<uint32_t>* counter; // used to assign values, reset to 0 every frame
+    Atomic<uint64_t>* keys; // index -> key mapping
     uint32_t capacity_mask; // entry count - 1 (where entry count must be multiple of 2)
 
     // https://github.com/markjarzynski/PCG3D/blob/master/pcg3d.hlsl
@@ -61,6 +62,12 @@ public struct HashTable {
                 return uint32_t::maxValue;
             }
         }
+    }
+
+    public Key get_key(uint32_t index) {
+        uint32_t size = size();
+        if (index >= size) return Key::maxValue;
+        return keys[index].load();
     }
 
     public uint32_t size() {
