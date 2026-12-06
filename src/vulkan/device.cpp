@@ -63,7 +63,8 @@ bool Device::is_device_suitable(const vk::PhysicalDevice& device)
       !features.get<vk::PhysicalDeviceVulkan12Features>().runtimeDescriptorArray ||
       !features.get<vk::PhysicalDeviceVulkan12Features>().drawIndirectCount ||
       !features.get<vk::PhysicalDeviceVulkan12Features>().timelineSemaphore ||
-      !features.get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress) {
+      !features.get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress ||
+      !features.get<vk::PhysicalDeviceVulkan12Features>().shaderBufferInt64Atomics) {
     return false;
   }
 
@@ -74,7 +75,8 @@ bool Device::is_device_suitable(const vk::PhysicalDevice& device)
       !features.get<vk::PhysicalDeviceFeatures2>().features.samplerAnisotropy ||
       !features.get<vk::PhysicalDeviceFeatures2>().features.multiDrawIndirect ||
       !features.get<vk::PhysicalDeviceFeatures2>().features.depthBiasClamp ||
-      !features.get<vk::PhysicalDeviceFeatures2>().features.imageCubeArray) {
+      !features.get<vk::PhysicalDeviceFeatures2>().features.imageCubeArray ||
+      !features.get<vk::PhysicalDeviceFeatures2>().features.shaderInt64) {
     return false;
   }
 
@@ -146,6 +148,7 @@ void Device::create_device()
   feature_chain.get<vk::PhysicalDeviceVulkan12Features>().drawIndirectCount = vk::True;
   feature_chain.get<vk::PhysicalDeviceVulkan12Features>().timelineSemaphore = vk::True;
   feature_chain.get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress = vk::True;
+  feature_chain.get<vk::PhysicalDeviceVulkan12Features>().shaderBufferInt64Atomics = vk::True;
 
   feature_chain.get<vk::PhysicalDeviceFeatures2>().features.shaderStorageImageReadWithoutFormat = vk::True;
   feature_chain.get<vk::PhysicalDeviceFeatures2>().features.shaderStorageImageWriteWithoutFormat = vk::True;
@@ -155,6 +158,7 @@ void Device::create_device()
   feature_chain.get<vk::PhysicalDeviceFeatures2>().features.multiDrawIndirect = vk::True;
   feature_chain.get<vk::PhysicalDeviceFeatures2>().features.depthBiasClamp = vk::True;
   feature_chain.get<vk::PhysicalDeviceFeatures2>().features.imageCubeArray = vk::True;
+  feature_chain.get<vk::PhysicalDeviceFeatures2>().features.shaderInt64 = vk::True;
 
   vk::DeviceCreateInfo create_info{};
   create_info.setPNext(&feature_chain.get<vk::PhysicalDeviceFeatures2>());

@@ -1,0 +1,63 @@
+#pragma once
+#include <optional>
+
+#include "src/vulkan/buffer.hpp"
+#include "src/vulkan/device.hpp"
+
+class GpuHashTable {
+public:
+  struct Entry {
+    uint64_t key;
+    uint32_t value;
+  };
+
+  struct Handle {
+    uint64_t entries;
+    uint64_t counter;
+    uint32_t capacity_mask;
+  };
+
+  GpuHashTable(const Device& device, const uint32_t entry_count)
+  {
+    const uint32_t count = (entry_count + 1) & ~1u; // round up to nearest multiple of 2
+
+    entry_buffer_.emplace(
+        device.get_allocator(), device.get(),
+        BufferDesc{}
+            .set_size(sizeof(Entry) * count)
+            .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst));
+
+    counter_buffer_.emplace(
+        device.get_allocator(), device.get(),
+        BufferDesc{}
+            .set_size(sizeof(uint32_t))
+            .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst));
+
+    capacity_mask_ = count - 1;
+  }
+
+  [[nodiscard]] Handle create_handle() const
+  {
+    if (!entry_buffer_ || !counter_buffer_)
+      return {.entries = UINT64_MAX, .counter = UINT64_MAX, .capacity_mask = UINT32_MAX};
+    return {
+        .entries = entry_buffer_->device_address().value(),
+        .counter = counter_buffer_->device_address().value(),
+        .capacity_mask = capacity_mask_,
+    };
+  }
+
+  void clear(vk::CommandBuffer cmd) const
+  {
+    cmd.fillBuffer(entry_buffer_->buffer(), 0, entry_buffer_->size(), 0xFFFFFFFFu);
+    cmd.fillBuffer(counter_buffer_->buffer(), 0, counter_buffer_->size(), 0);
+  }
+
+  [[nodiscard]] const Buffer& get_entry_buffer() const { return *entry_buffer_; }
+  [[nodiscard]] const Buffer& get_counter_buffer() const { return *counter_buffer_; }
+
+private:
+  std::optional<Buffer> entry_buffer_;
+  std::optional<Buffer> counter_buffer_;
+  uint32_t capacity_mask_;
+};

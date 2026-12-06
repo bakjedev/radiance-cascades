@@ -311,7 +311,7 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uniform PushConstant pc)
     float depth = textures[pc.depth_id].Load(pixel).x;
 
     if (depth == 0.0) {
-        storageImagesF[pc.composite_id].Store(local, float4(0.02, 0.02, 0.02, 1.0));
+        storageImagesF[pc.composite_id].Store(local, float4(0.01, 0.01, 0.01, 1.0));
         return;
     }
 

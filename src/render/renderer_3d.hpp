@@ -1,4 +1,5 @@
 #pragma once
+#include "gpu_hash_table.hpp"
 #include "render_backend.hpp"
 #include "renderer_interface.hpp"
 #include "src/vulkan/buffer.hpp"
@@ -197,6 +198,10 @@ private:
   std::vector<vk::UniqueSampler> samplers_;
   vk::UniqueSampler cascaded_shadow_sampler_;
 
+  std::optional<GpuHashTable> test_table_;
+  fwrk::ResourceID table_entries_id_;
+  fwrk::ResourceID table_counter_id_;
+
   std::optional<Buffer> vertex_buffer_;
   std::optional<Buffer> index_buffer_;
   std::optional<Buffer> primitive_buffer_;
@@ -226,6 +231,9 @@ private:
 
   vk::UniqueShaderModule shadow_shader_module_;
   vk::UniquePipeline shadow_pipeline_;
+
+  vk::UniqueShaderModule probes_shader_module_;
+  vk::UniquePipeline probes_pipeline_;
 
   vk::UniqueShaderModule composite_shader_module_;
   vk::UniquePipeline composite_pipeline_;
@@ -278,6 +286,8 @@ private:
   void raster_pass(vk::CommandBuffer cmd) const;
   void shadow_pass(vk::CommandBuffer cmd) const;
   void cascaded_shadow_pass(vk::CommandBuffer cmd) const;
+  void clear_probes_pass(vk::CommandBuffer cmd) const;
+  void probes_pass(vk::CommandBuffer cmd) const;
   void composite_pass(vk::CommandBuffer cmd) const;
   void blit_pass(vk::CommandBuffer cmd) const;
 

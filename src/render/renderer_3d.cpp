@@ -30,6 +30,14 @@ namespace {
     uint64_t geometries;
   };
 
+  struct ProbesPushConstant {
+    GpuHashTable::Handle table;
+    uint64_t frame_data;
+    uint32_t depth_id;
+    uint32_t width;
+    uint32_t height;
+  };
+
   struct CompositePushConstant {
     uint64_t frame_data;
     uint64_t cascades;
@@ -105,6 +113,14 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
   create_sampler();
   create_pipelines(create_info);
   initialize_filters();
+
+  test_table_.emplace(device_, 1920 * 1080 / 10 * 4);
+  table_entries_id_ =
+      context_.import_buffer({.size = test_table_->get_entry_buffer().size(), .state = fwrk::PhysicalState::Undefined},
+                             test_table_->get_entry_buffer().buffer());
+  table_counter_id_ = context_.import_buffer(
+      {.size = test_table_->get_counter_buffer().size(), .state = fwrk::PhysicalState::Undefined},
+      test_table_->get_counter_buffer().buffer());
 }
 
 Renderer3D::~Renderer3D() { device_.get().waitIdle(); }
@@ -305,7 +321,7 @@ void Renderer3D::compile()
                              .store_op = fwrk::StoreOp::Store,
                              .clear_value = {1.0f},
                              .barrier_level_count = vk::RemainingArrayLayers})
-      .set_should_render(false) // begin and rendering manually
+      .set_should_render(false) // begin and end rendering manually
       .set_execute([this](vk::CommandBuffer cmd) { cascaded_shadow_pass(cmd); });
 
   graph.add_graphics_pass("Punctual shadows")
@@ -321,8 +337,18 @@ void Renderer3D::compile()
                              .store_op = fwrk::StoreOp::Store,
                              .clear_value = {1.0f},
                              .barrier_level_count = vk::RemainingArrayLayers})
-      .set_should_render(false) // begin and rendering manually
+      .set_should_render(false) // begin and end rendering manually
       .set_execute([this](vk::CommandBuffer cmd) { shadow_pass(cmd); });
+
+  graph.add_compute_pass("Clear probes")
+      .set_buffer_transfer_dst({.resource = {.id = table_entries_id_}})
+      .set_buffer_transfer_dst({.resource = {.id = table_counter_id_}})
+      .set_execute([this](vk::CommandBuffer cmd) { clear_probes_pass(cmd); });
+
+  graph.add_compute_pass("Create probes")
+      .set_storage_buffer_write({.resource = {.id = table_entries_id_}})
+      .set_storage_buffer_write({.resource = {.id = table_counter_id_}})
+      .set_execute([this](vk::CommandBuffer cmd) { probes_pass(cmd); });
 
   graph.add_compute_pass("Composite")
       .set_image_read({.resource = {.id = albedo_id_}})
@@ -464,6 +490,29 @@ void Renderer3D::cascaded_shadow_pass(vk::CommandBuffer cmd) const
     draw_geometry(cmd, FilterLayout::cascade(i));
     cmd.endRendering();
   }
+}
+
+void Renderer3D::clear_probes_pass(vk::CommandBuffer cmd) const { test_table_->clear(cmd); }
+
+void Renderer3D::probes_pass(vk::CommandBuffer cmd) const
+{
+  cmd.bindPipeline(vk::PipelineBindPoint::eCompute, probes_pipeline_.get());
+
+  const ProbesPushConstant push_constant{
+      .table = test_table_->create_handle(),
+      .frame_data =
+          frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
+      .depth_id = DepthTexture,
+      .width = info_.window_size.first,
+      .height = info_.window_size.second,
+  };
+
+  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(ProbesPushConstant),
+                    &push_constant);
+
+  const uint32_t gx = (info_.window_size.first + 7) / 8;
+  const uint32_t gy = (info_.window_size.second + 7) / 8;
+  cmd.dispatch(gx, gy, 1);
 }
 
 void Renderer3D::shadow_pass(vk::CommandBuffer cmd) const
@@ -1054,6 +1103,19 @@ void Renderer3D::create_pipelines(const RendererCreateInfo& create_info)
 
     debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(shadow_pipeline_.get()),
                                     "Shadow Pipeline");
+  }
+
+  {
+    const auto probes_shader = create_info.load_shader("assets:/shaders/3d/probes.spv");
+    probes_shader_module_ = create_shader_module(device_.get(), probes_shader);
+
+    const ComputePipelineDesc probes_pipeline_desc{.module = probes_shader_module_.get(),
+                                                   .layout = pipeline_layout_.get()};
+
+    probes_pipeline_ = create_compute_pipeline(device_.get(), probes_pipeline_desc);
+
+    debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(probes_pipeline_.get()),
+                                    "Probes Pipeline");
   }
 
   {
