@@ -128,6 +128,10 @@ void UserInterface::renderer_3d_panel([[maybe_unused]] Renderer3D& renderer)
   ImGui::Checkbox("ACES", &cfg.blit.aces);
   ImGui::SliderFloat("Exposure", &cfg.blit.exposure, 0.0f, 10.0f);
 
+  if (ImGui::Checkbox("Show probes", &cfg.debug.show_probes)) {
+    renderer.request_recompile();
+  }
+
   ImGui::End();
 }
 

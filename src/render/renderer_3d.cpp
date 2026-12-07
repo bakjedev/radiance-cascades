@@ -38,6 +38,21 @@ namespace {
     uint32_t height;
   };
 
+  struct DebugRenderer {
+    uint64_t line_vertices;
+    uint64_t line_counter;
+    uint64_t line_indirect;
+    uint32_t max_lines;
+  };
+
+  struct ProbesDebugPushConstant {
+    GpuHashTable::Handle table;
+    DebugRenderer debug;
+    uint64_t frame_data;
+    uint32_t width;
+    uint32_t height;
+  };
+
   struct CompositePushConstant {
     uint64_t frame_data;
     uint64_t cascades;
@@ -59,6 +74,14 @@ namespace {
     uint32_t composite_id;
     bool aces;
     float exposure;
+  };
+
+  struct DebugLineIndirectPushConstant {
+    DebugRenderer debug;
+  };
+
+  struct DebugLinePushConstant {
+    glm::mat4 view_proj;
   };
 
   enum TextureDescriptors {
@@ -289,6 +312,15 @@ void Renderer3D::compile()
 
   update_descriptors();
 
+  const bool debug_drawing = config_.debug.show_probes;
+
+  if (debug_drawing) {
+    graph.add_compute_pass("Clear debug lines")
+        .set_buffer_transfer_dst({.resource = {.id = line_counter_buffer_id_}})
+        .set_execute(
+            [this](vk::CommandBuffer cmd) { cmd.fillBuffer(line_counter_buffer_->buffer(), 0, vk::WholeSize, 0); });
+  }
+
   graph.add_compute_pass("Cull")
       .set_buffer_transfer_dst({.resource = {.id = count_id_}}) // storage write inside pass
       .set_storage_buffer_write({.resource = {.id = indirect_id_}})
@@ -337,10 +369,20 @@ void Renderer3D::compile()
       .set_execute([this](vk::CommandBuffer cmd) { shadow_pass(cmd); });
 
   graph.add_compute_pass("Create probes")
+      .set_image_read({.resource = {.id = depth_id_}})
       .set_buffer_transfer_dst({.resource = {.id = table_entries_id_}}) // |
       .set_buffer_transfer_dst({.resource = {.id = table_counter_id_}}) // |
       .set_buffer_transfer_dst({.resource = {.id = table_keys_id_}}) //    | all set to storage write inside pass
       .set_execute([this](vk::CommandBuffer cmd) { probes_pass(cmd); });
+
+  if (config_.debug.show_probes) {
+    graph.add_compute_pass("Create probe debug")
+        .set_storage_buffer_read({.resource = {.id = table_counter_id_}})
+        .set_storage_buffer_read({.resource = {.id = table_keys_id_}})
+        .set_storage_buffer_write({.resource = {.id = line_vertex_buffer_id_}})
+        .set_storage_buffer_write({.resource = {.id = line_counter_buffer_id_}})
+        .set_execute([this](vk::CommandBuffer cmd) { probes_debug_pass(cmd); });
+  }
 
   graph.add_compute_pass("Composite")
       .set_image_read({.resource = {.id = albedo_id_}})
@@ -359,6 +401,21 @@ void Renderer3D::compile()
       .set_color_attachment(
           {.resource = {.id = swapchain_proxy_}, .load_op = fwrk::LoadOp::DontCare, .store_op = fwrk::StoreOp::Store})
       .set_execute([this](vk::CommandBuffer cmd) { blit_pass(cmd); });
+
+  if (debug_drawing) {
+    graph.add_graphics_pass("Debug lines pass")
+        .set_storage_buffer_read(
+            {.resource = {.id = line_counter_buffer_id_}, .stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT})
+        .set_storage_buffer_write(
+            {.resource = {.id = line_indirect_buffer_id_},
+             .stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT}) // transitioned to indirect inside pass
+        .set_vertex_buffer_input(
+            {.resource = {.id = line_vertex_buffer_id_}, .stages = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT})
+        .set_color_attachment(
+            {.resource = {.id = swapchain_proxy_}, .load_op = fwrk::LoadOp::Load, .store_op = fwrk::StoreOp::Store})
+        .set_should_render(false) // can't call dispatch while rendering so doing it manually
+        .set_execute([this](vk::CommandBuffer cmd) { debug_line_pass(cmd); });
+  }
 
   graph.add_graphics_pass("ImGui")
       .set_color_attachment({
@@ -541,6 +598,28 @@ void Renderer3D::probes_pass(vk::CommandBuffer cmd)
   cmd.dispatch(gx, gy, 1);
 }
 
+void Renderer3D::probes_debug_pass(vk::CommandBuffer cmd)
+{
+  cmd.bindPipeline(vk::PipelineBindPoint::eCompute, probes_debug_pipeline_.get());
+
+  const ProbesDebugPushConstant push_constant{
+      .table = test_table_->create_handle(),
+      .debug = {.line_vertices = line_vertex_buffer_->device_address().value(),
+                .line_counter = line_counter_buffer_->device_address().value(),
+                .line_indirect = line_indirect_buffer_->device_address().value(),
+                .max_lines = max_debug_lines},
+      .frame_data =
+          frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
+      .width = info_.window_size.first,
+      .height = info_.window_size.second,
+  };
+
+  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(ProbesDebugPushConstant),
+                    &push_constant);
+
+  cmd.dispatch(1, 1, 1);
+}
+
 void Renderer3D::shadow_pass(vk::CommandBuffer cmd) const
 {
   cmd.setDepthBias(0.0f, 0.0f, 3.0f);
@@ -657,6 +736,73 @@ void Renderer3D::blit_pass(vk::CommandBuffer cmd) const
   cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(BlitPushConstant), &push_constant);
 
   cmd.draw(3, 1, 0, 0);
+}
+
+void Renderer3D::debug_line_pass(vk::CommandBuffer cmd)
+{
+  cmd.bindPipeline(vk::PipelineBindPoint::eCompute, debug_line_indirect_pipeline_.get());
+
+  const DebugLineIndirectPushConstant indirect_push_constant{
+      .debug = {.line_vertices = line_vertex_buffer_->device_address().value(),
+                .line_counter = line_counter_buffer_->device_address().value(),
+                .line_indirect = line_indirect_buffer_->device_address().value(),
+                .max_lines = max_debug_lines},
+  };
+
+  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(DebugLineIndirectPushConstant),
+                    &indirect_push_constant);
+
+  cmd.dispatch(1, 1, 1);
+
+  const auto barrier = vk::BufferMemoryBarrier2{}
+                           .setSrcStageMask(vk::PipelineStageFlagBits2::eComputeShader)
+                           .setSrcAccessMask(vk::AccessFlagBits2::eShaderStorageWrite)
+                           .setDstStageMask(vk::PipelineStageFlagBits2::eDrawIndirect)
+                           .setDstAccessMask(vk::AccessFlagBits2::eIndirectCommandRead)
+                           .setSrcQueueFamilyIndex(vk::QueueFamilyIgnored)
+                           .setDstQueueFamilyIndex(vk::QueueFamilyIgnored)
+                           .setSize(vk::WholeSize)
+                           .setOffset(0)
+                           .setBuffer(line_indirect_buffer_->buffer());
+  cmd.pipelineBarrier2(vk::DependencyInfo{}.setBufferMemoryBarriers(barrier));
+  context_.update_resource_tracked_state(
+      line_indirect_buffer_id_, {VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT});
+
+  vk::RenderingAttachmentInfo attachment_info{};
+  attachment_info.setImageLayout(vk::ImageLayout::eColorAttachmentOptimal);
+  attachment_info.setLoadOp(vk::AttachmentLoadOp::eLoad);
+  attachment_info.setStoreOp(vk::AttachmentStoreOp::eStore);
+  attachment_info.setImageView(swapchain_.image_view(image_index_));
+
+  vk::RenderingInfo rendering_info{};
+  rendering_info.setRenderArea({{0, 0}, {info_.window_size.first, info_.window_size.second}});
+  rendering_info.setLayerCount(1);
+  rendering_info.setColorAttachments(attachment_info);
+
+  cmd.beginRendering(&rendering_info);
+
+  cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, debug_line_pipeline_.get());
+
+  const vk::Viewport viewport{0.0f, 0.0f, static_cast<float>(info_.window_size.first),
+                              static_cast<float>(info_.window_size.second)};
+  cmd.setViewport(0, 1, &viewport);
+  const vk::Rect2D scissor{vk::Offset2D{0, 0}, vk::Extent2D{info_.window_size.first, info_.window_size.second}};
+  cmd.setScissor(0, 1, &scissor);
+
+  const DebugLinePushConstant line_push_constant{
+      .view_proj = info_.projection * info_.view,
+  };
+
+  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(DebugLinePushConstant),
+                    &line_push_constant);
+
+  constexpr VkDeviceSize offset = 0;
+  const auto vertex_buffer = line_vertex_buffer_->buffer();
+  cmd.bindVertexBuffers(0, 1, &vertex_buffer, &offset);
+
+  cmd.drawIndirect(line_indirect_buffer_->buffer(), 0, 1, sizeof(vk::DrawIndirectCommand));
+
+  cmd.endRendering();
 }
 
 void Renderer3D::upload_primitives()
@@ -1014,6 +1160,34 @@ void Renderer3D::create_buffers()
                                                    VMA_ALLOCATION_CREATE_MAPPED_BIT,
                                     .debug_name = "Filter buffer"});
 
+  line_vertex_buffer_.emplace(
+      device_.get_allocator(), device_.get(),
+      BufferDesc{.size = sizeof(DebugLineVertex) * max_debug_lines * 2,
+                 .usage = vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                 .memory_usage = VMA_MEMORY_USAGE_AUTO,
+                 .debug_name = "Debug line vertex buffer"});
+  line_vertex_buffer_id_ = context_.import_buffer(
+      fwrk::BufferImportInfo{.size = line_vertex_buffer_->size(), .state = fwrk::PhysicalState::Undefined},
+      line_vertex_buffer_->buffer());
+  line_indirect_buffer_.emplace(
+      device_.get_allocator(), device_.get(),
+      BufferDesc{.size = sizeof(vk::DrawIndirectCommand),
+                 .usage = vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                 .memory_usage = VMA_MEMORY_USAGE_AUTO,
+                 .debug_name = "Debug line indirect buffer"});
+  line_indirect_buffer_id_ = context_.import_buffer(
+      fwrk::BufferImportInfo{.size = line_indirect_buffer_->size(), .state = fwrk::PhysicalState::Undefined},
+      line_indirect_buffer_->buffer());
+  line_counter_buffer_.emplace(
+      device_.get_allocator(), device_.get(),
+      BufferDesc{.size = sizeof(uint32_t),
+                 .usage = vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst,
+                 .memory_usage = VMA_MEMORY_USAGE_AUTO,
+                 .debug_name = "Debug line counter buffer"});
+  line_counter_buffer_id_ = context_.import_buffer(
+      fwrk::BufferImportInfo{.size = line_counter_buffer_->size(), .state = fwrk::PhysicalState::Undefined},
+      line_counter_buffer_->buffer());
+
   frame_data_base_ = static_cast<vk::DeviceSize>(0);
   cascades_base_ = sizeof(FrameData) * frames_in_flight;
   lights_data_base_ = cascades_base_ + sizeof(CascadedShadows) * frames_in_flight;
@@ -1134,14 +1308,31 @@ void Renderer3D::create_pipelines(const RendererCreateInfo& create_info)
   {
     const auto probes_shader = create_info.load_shader("assets:/shaders/3d/probes.spv");
     probes_shader_module_ = create_shader_module(device_.get(), probes_shader);
+    {
+      const ComputePipelineDesc probes_pipeline_desc{
+          .module = probes_shader_module_.get(),
+          .entry = "insert_probes",
+          .layout = pipeline_layout_.get(),
+      };
 
-    const ComputePipelineDesc probes_pipeline_desc{.module = probes_shader_module_.get(),
-                                                   .layout = pipeline_layout_.get()};
+      probes_pipeline_ = create_compute_pipeline(device_.get(), probes_pipeline_desc);
 
-    probes_pipeline_ = create_compute_pipeline(device_.get(), probes_pipeline_desc);
+      debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(probes_pipeline_.get()),
+                                      "Probes Pipeline");
+    }
 
-    debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(probes_pipeline_.get()),
-                                    "Probes Pipeline");
+    {
+      const ComputePipelineDesc probes_debug_pipeline_desc{
+          .module = probes_shader_module_.get(),
+          .entry = "debug_probes",
+          .layout = pipeline_layout_.get(),
+      };
+
+      probes_debug_pipeline_ = create_compute_pipeline(device_.get(), probes_debug_pipeline_desc);
+
+      debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(probes_debug_pipeline_.get()),
+                                      "Probes Debug Pipeline");
+    }
   }
 
   {
@@ -1176,6 +1367,52 @@ void Renderer3D::create_pipelines(const RendererCreateInfo& create_info)
 
     debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(blit_pipeline_.get()),
                                     "Blit Pipeline");
+  }
+
+  {
+    const auto debug_line_shader = create_info.load_shader("assets:/shaders/3d/debug_line.spv");
+    debug_line_shader_module_ = create_shader_module(device_.get(), debug_line_shader);
+    {
+      GraphicsPipelineDesc debug_line_pipeline_desc{};
+      debug_line_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eVertex, debug_line_shader_module_.get(),
+                                                   "vs_main");
+      debug_line_pipeline_desc.stages.emplace_back(vk::ShaderStageFlagBits::eFragment, debug_line_shader_module_.get(),
+                                                   "fs_main");
+
+      debug_line_pipeline_desc.vertex_bindings = {
+          {0, sizeof(DebugLineVertex), vk::VertexInputRate::eVertex},
+      };
+
+      debug_line_pipeline_desc.vertex_attributes = {
+          {0, 0, vk::Format::eR32G32B32Sfloat, offsetof(DebugLineVertex, position)},
+          {1, 0, vk::Format::eR32G32B32Sfloat, offsetof(DebugLineVertex, color)},
+      };
+
+      debug_line_pipeline_desc.input_assembly.topology = vk::PrimitiveTopology::eLineList;
+      debug_line_pipeline_desc.rasterization.lineWidth = 0.5f;
+      debug_line_pipeline_desc.rasterization.cullMode = vk::CullModeFlagBits::eNone;
+      debug_line_pipeline_desc.add_attachment(swapchain_.format());
+      debug_line_pipeline_desc.layout = pipeline_layout_.get();
+
+      debug_line_pipeline_ = create_graphics_pipeline(device_.get(), debug_line_pipeline_desc);
+
+      debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(debug_line_pipeline_.get()),
+                                      "Debug Line Pipeline");
+    }
+
+    {
+      const ComputePipelineDesc debug_line_indirect_pipeline_desc{
+          .module = debug_line_shader_module_.get(),
+          .entry = "set_indirect",
+          .layout = pipeline_layout_.get(),
+      };
+
+      debug_line_indirect_pipeline_ = create_compute_pipeline(device_.get(), debug_line_indirect_pipeline_desc);
+
+      debug_object_names.emplace_back(vk::ObjectType::ePipeline,
+                                      handle_to_uint64_t(debug_line_indirect_pipeline_.get()),
+                                      "Debug Line Indirect Pipeline");
+    }
   }
 
   for (auto& info: debug_object_names) {

@@ -20,7 +20,7 @@ public:
 
   GpuHashTable(const Device& device, const uint32_t entry_count)
   {
-    const uint32_t count = (entry_count * 4 + 1) & ~1u; // round up to nearest multiple of 2
+    const uint32_t count = std::bit_ceil(entry_count * 4); // * 4 for load factor and round up to nearest power of 2
 
     entry_buffer_.emplace(
         device.get_allocator(), device.get(),
@@ -45,7 +45,7 @@ public:
 
   [[nodiscard]] Handle create_handle() const
   {
-    if (!entry_buffer_ || !counter_buffer_)
+    if (!entry_buffer_ || !counter_buffer_ || !keys_buffer_)
       return {.entries = UINT64_MAX, .counter = UINT64_MAX, .keys = UINT64_MAX, .capacity_mask = UINT32_MAX};
     return {
         .entries = entry_buffer_->device_address().value(),

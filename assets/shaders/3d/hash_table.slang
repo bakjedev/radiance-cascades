@@ -5,14 +5,14 @@ public typealias Value = uint32_t;
 
 public struct Entry {
     public Atomic<Key> key;
-    public Atomic<Value> value;
+    public Value value;
 }
 
 public struct HashTable {
     Entry* entries;
     Atomic<uint32_t>* counter; // used to assign values, reset to 0 every frame
-    Atomic<uint64_t>* keys; // index -> key mapping
-    uint32_t capacity_mask; // entry count - 1 (where entry count must be multiple of 2)
+    uint64_t* keys; // index -> key mapping, not atomic meaning you shouldnt insert and get_key at the same time
+    uint32_t capacity_mask; // entry count - 1 (where entry count must be a power of 2)
 
     // https://github.com/markjarzynski/PCG3D/blob/master/pcg3d.hlsl
     uint32_t hash(Key key) {
@@ -32,42 +32,45 @@ public struct HashTable {
         return value.x;
     }
 
-    public uint32_t insert(Key key) {
-        uint32_t start = hash(key);
-        for (uint32_t idx = start;; idx++) {
-            idx &= capacity_mask; // will go on forever wrapping around forever and ever and ever :D
+    public void insert(Key key) {
+        if (key == Key::maxValue) return;
 
+        uint32_t idx = hash(key) & capacity_mask;
+        for (uint32_t i = 0; i <= capacity_mask;) { // if it reaches capacity_mask + 1 its full.
             Key prev_key = entries[idx].key.compareExchange(Key::maxValue, key);
 
-            if (prev_key == key) return entries[idx].value.load();
-
-            if (prev_key == Key::maxValue) {
+            if (prev_key == Key::maxValue) { // winner, meaning only one thread gets this bit at once
                 uint32_t prev_counter = counter->add(1);
-                entries[idx].value.store(prev_counter);
-                return prev_counter;
+                keys[prev_counter] = key;
+                entries[idx].value = prev_counter;
+                return;
             }
+
+            if (prev_key == key) return;
+
+            idx = (idx + 1) & capacity_mask;
+            i++;
         }
     }
 
     public uint32_t get(Key key) {
-        uint32_t start = hash(key);
-        for (uint32_t idx = start;; idx++) {
-            idx &= capacity_mask;
-
+        uint32_t idx = hash(key) & capacity_mask;
+        for (uint32_t i = 0; i <= capacity_mask;) {
             Key stored_key = entries[idx].key.load();
-
             if (stored_key == key) {
-                return entries[idx].value.load();
-            } else if (stored_key == Key::maxValue) {
+                return entries[idx].value;
+            }
+            if (stored_key == Key::maxValue) {
                 return uint32_t::maxValue;
             }
         }
+        return uint32_t::maxValue;
     }
 
     public Key get_key(uint32_t index) {
         uint32_t size = size();
         if (index >= size) return Key::maxValue;
-        return keys[index].load();
+        return keys[index];
     }
 
     public uint32_t size() {

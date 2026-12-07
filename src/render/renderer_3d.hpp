@@ -32,6 +32,10 @@ public:
       glm::vec3 ambient = glm::vec3(0.03f, 0.045f, 0.07f);
       glm::vec3 ambient_indirect = glm::vec3(0.02f, 0.017f, 0.013f);
     } lighting;
+
+    struct DebugConfig {
+      bool show_probes = false;
+    } debug;
   };
 
   Renderer3DConfig& config() { return config_; }
@@ -47,6 +51,8 @@ private:
   static constexpr uint32_t max_spot_shadows = 4;
   static constexpr uint32_t point_shadow_resolution = 512;
   static constexpr uint32_t spot_shadow_resolution = 1024;
+
+  static constexpr uint32_t max_debug_lines = 1 << 20;
 
   static constexpr uint32_t MaterialTextureBits = 23;
   static constexpr uint32_t MaterialTextureMask = (1u << MaterialTextureBits) - 1;
@@ -164,6 +170,13 @@ private:
     glm::vec2 shadow_near;
   };
 
+  struct DebugLineVertex {
+    glm::vec3 position;
+    float pad_0;
+    glm::vec3 color;
+    float pad_1;
+  };
+
   RenderInfo info_{};
   Renderer3DConfig config_{};
 
@@ -218,6 +231,13 @@ private:
   std::optional<Buffer> count_buffer_;
   fwrk::ResourceID count_id_;
 
+  std::optional<Buffer> line_vertex_buffer_;
+  std::optional<Buffer> line_indirect_buffer_;
+  std::optional<Buffer> line_counter_buffer_;
+  fwrk::ResourceID line_vertex_buffer_id_;
+  fwrk::ResourceID line_indirect_buffer_id_;
+  fwrk::ResourceID line_counter_buffer_id_;
+
   std::optional<Buffer> lights_buffer_;
 
   std::optional<Buffer> frame_info_buffer_;
@@ -235,12 +255,17 @@ private:
 
   vk::UniqueShaderModule probes_shader_module_;
   vk::UniquePipeline probes_pipeline_;
+  vk::UniquePipeline probes_debug_pipeline_;
 
   vk::UniqueShaderModule composite_shader_module_;
   vk::UniquePipeline composite_pipeline_;
 
   vk::UniqueShaderModule blit_shader_module_;
   vk::UniquePipeline blit_pipeline_;
+
+  vk::UniqueShaderModule debug_line_shader_module_;
+  vk::UniquePipeline debug_line_indirect_pipeline_;
+  vk::UniquePipeline debug_line_pipeline_;
 
   std::optional<Image> albedo_image_;
   std::optional<Image> normal_image_;
@@ -287,8 +312,10 @@ private:
   void shadow_pass(vk::CommandBuffer cmd) const;
   void cascaded_shadow_pass(vk::CommandBuffer cmd) const;
   void probes_pass(vk::CommandBuffer cmd);
+  void probes_debug_pass(vk::CommandBuffer cmd);
   void composite_pass(vk::CommandBuffer cmd) const;
   void blit_pass(vk::CommandBuffer cmd) const;
+  void debug_line_pass(vk::CommandBuffer cmd);
 
   void upload_primitives();
 

@@ -1,6 +1,6 @@
 import common_3d;
 
-struct Command {
+struct IndirectCommand {
     uint index_count;
     uint instance_count;
     uint first_index;
@@ -33,7 +33,7 @@ namespace CullFlags {
 struct PushConstant {
     Primitive* primitives;
     uint* counts;
-    Command* indirect;
+    IndirectCommand* indirect;
     Geometry* geometries;
     Filter* filters;
     uint geometries_count;

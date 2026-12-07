@@ -47,7 +47,6 @@ protected:
 
 private:
   std::vector<fwrk::ResourceID> swapchain_imports_;
-  uint32_t image_index_{};
 
 protected:
   bool needs_recreate_ = false;
@@ -56,6 +55,7 @@ protected:
 
   uint64_t timeline_counter_{};
   uint32_t current_frame_{};
+  uint32_t image_index_{};
 
   bool should_compile_ = true;
 

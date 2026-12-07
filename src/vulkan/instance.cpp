@@ -38,9 +38,15 @@ Instance::Instance(std::span<const char* const> instance_extensions)
   extensions.push_back(vk::EXTLayerSettingsExtensionName);
 
   static constexpr vk::Bool32 vk_true = vk::True;
-  constexpr vk::LayerSettingEXT sync_settings{"VK_LAYER_KHRONOS_validation", "validate_sync",
-                                              vk::LayerSettingTypeEXT::eBool32, 1, &vk_true};
-  const vk::LayerSettingsCreateInfoEXT validation_settings{sync_settings, &debug_create_info};
+  static constexpr std::array settings{
+      vk::LayerSettingEXT{"VK_LAYER_KHRONOS_validation", "validate_sync", vk::LayerSettingTypeEXT::eBool32, 1,
+                          &vk_true},
+      /*vk::LayerSettingEXT{"VK_LAYER_KHRONOS_validation", "gpuav_enable", vk::LayerSettingTypeEXT::eBool32, 1,
+      &vk_true}, vk::LayerSettingEXT{"VK_LAYER_KHRONOS_validation", "gpuav_buffer_address_oob",
+      vk::LayerSettingTypeEXT::eBool32, 1, &vk_true},*/
+  };
+
+  const vk::LayerSettingsCreateInfoEXT validation_settings{settings, &debug_create_info};
   create_info.pNext = &validation_settings;
 #endif
 
