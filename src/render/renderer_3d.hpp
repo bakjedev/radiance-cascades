@@ -216,6 +216,9 @@ private:
   fwrk::ResourceID table_counter_id_;
   fwrk::ResourceID table_keys_id_;
 
+  std::optional<Buffer> probe_indirect_dispatch_buffer_;
+  fwrk::ResourceID probe_indirect_dispatch_buffer_id_;
+
   std::optional<Buffer> vertex_buffer_;
   std::optional<Buffer> index_buffer_;
   std::optional<Buffer> primitive_buffer_;
@@ -232,10 +235,10 @@ private:
   fwrk::ResourceID count_id_;
 
   std::optional<Buffer> line_vertex_buffer_;
-  std::optional<Buffer> line_indirect_buffer_;
+  std::optional<Buffer> line_draw_cmd_buffer_;
   std::optional<Buffer> line_counter_buffer_;
   fwrk::ResourceID line_vertex_buffer_id_;
-  fwrk::ResourceID line_indirect_buffer_id_;
+  fwrk::ResourceID line_draw_cmd_buffer_id_;
   fwrk::ResourceID line_counter_buffer_id_;
 
   std::optional<Buffer> lights_buffer_;
@@ -256,6 +259,7 @@ private:
   vk::UniqueShaderModule probes_shader_module_;
   vk::UniquePipeline probes_pipeline_;
   vk::UniquePipeline probes_debug_pipeline_;
+  vk::UniquePipeline probes_indirect_dispatch_pipeline_;
 
   vk::UniqueShaderModule composite_shader_module_;
   vk::UniquePipeline composite_pipeline_;

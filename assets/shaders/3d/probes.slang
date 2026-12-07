@@ -43,15 +43,35 @@ struct DebugPushConstant {
     uint height;
 }
 
+static const uint GROUP = 64;
+
+[shader("compute")]
+[numthreads(GROUP)]
+void debug_probes(uint3 dispatchThreadID : SV_DispatchThreadID, uniform DebugPushConstant pc) {
+    uint index = dispatchThreadID.x;
+    if (index >= pc.table.size()) return;
+
+    Key key = pc.table.get_key(index);
+    int4 probe = decode_probe(key);
+    float3 center = cell_center(probe.xyz, 0.5);
+    pc.debug.add_box(center, 0.1, float3(0.0, 1.0, 0.0));
+}
+
+struct DispatchCommand {
+    uint x, y, z;
+}
+
+struct IndirectDispatchPushConstant {
+    HashTable table;
+    DispatchCommand* command;
+}
+
 [shader("compute")]
 [numthreads(1)]
-void debug_probes(uniform DebugPushConstant pc) {
-    uint32_t count = pc.table.size();
-
-    for (uint32_t i = 0; i < count; i++) {
-        Key key = pc.table.get_key(i);
-        int4 probe = decode_probe(key);
-        float3 center = cell_center(probe.xyz, 0.5);
-        pc.debug.add_box(center, 0.1, float3(0.0, 1.0, 0.0));
-    }
+void set_indirect_dispatch(uniform IndirectDispatchPushConstant pc) {
+    uint count = pc.table.size();
+    uint groups = (count + GROUP - 1) / GROUP;
+    pc.command.x = min(groups, 65535u);
+    pc.command.y = 1;
+    pc.command.z = 1;
 }

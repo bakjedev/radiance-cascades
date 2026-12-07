@@ -18,7 +18,7 @@ struct Command {
 public struct DebugRenderer {
     DebugLineVertex* vertices;
     Atomic<uint32_t>* counter;
-    Command* indirect;
+    Command* draw_cmds;
     uint32_t max_lines;
 
     public void add_line(float3 from, float3 to, float3 color) {
@@ -61,9 +61,9 @@ public struct DebugRenderer {
     }
 
     public void set_indirect() {
-        indirect->vertex_count = min(counter->load(), max_lines) * 2;
-        indirect->instance_count = 1;
-        indirect->first_vertex = 0;
-        indirect->first_instance = 0;
+        draw_cmds->vertex_count = min(counter->load(), max_lines) * 2;
+        draw_cmds->instance_count = 1;
+        draw_cmds->first_vertex = 0;
+        draw_cmds->first_instance = 0;
     }
 }
