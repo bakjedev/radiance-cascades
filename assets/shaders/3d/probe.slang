@@ -26,3 +26,7 @@ public int3 quantize(float3 position, float spacing) {
 public float3 cell_center(int3 cell, float spacing) {
     return (float3(cell) + 0.5) * spacing;
 }
+
+public float calculate_spacing(float base, uint cascade, uint lod) {
+    return base * (1u << (cascade + lod));
+}

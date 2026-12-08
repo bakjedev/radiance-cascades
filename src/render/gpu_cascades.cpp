@@ -111,6 +111,8 @@ std::pair<vk::Buffer, uint64_t> Cascades::get_indirect_dispatch(const uint32_t c
 
 fwrk::ResourceID Cascades::get_indirect_dispatch_id() const { return indirect_dispatch_id_; }
 
+uint32_t Cascades::cascades_count() const { return settings_.cascades; }
+
 void Cascades::update_settings(const Renderer3DConfig& config)
 {
   settings_.cascades = config.cascades.cascades;

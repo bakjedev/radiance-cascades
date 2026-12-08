@@ -32,6 +32,8 @@ public:
   [[nodiscard]] std::pair<vk::Buffer, uint64_t> get_indirect_dispatch(uint32_t cascade) const;
   [[nodiscard]] fwrk::ResourceID get_indirect_dispatch_id() const;
 
+  [[nodiscard]] uint32_t cascades_count() const;
+
 private:
   void update_settings(const Renderer3DConfig& config);
   void create_settings_buffer();

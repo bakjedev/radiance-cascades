@@ -696,7 +696,7 @@ void Renderer3D::init_cascades_pass(vk::CommandBuffer cmd)
           vk::AccessFlagBits2::eIndirectCommandRead,
   };
 
-  for (uint32_t i = 1; i < config_.cascades.cascades; i++) {
+  for (uint32_t i = 1; i < cascades_->cascades_count(); i++) {
     if (i > 1) cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(barrier));
 
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute, init_cascades_pipeline_.get());
@@ -752,7 +752,7 @@ void Renderer3D::probes_debug_pass(vk::CommandBuffer cmd)
       .cascade = 0,
   };
 
-  for (uint32_t i = 0; i < config_.cascades.cascades; i++) {
+  for (uint32_t i = 0; i < cascades_->cascades_count(); i++) {
     debug_push_constant.table = tables[i].create_handle();
     debug_push_constant.cascade = i;
     cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(ProbesDebugPushConstant),

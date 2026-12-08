@@ -36,7 +36,7 @@ void init_c0(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InitC0PushCon
     float largest = max(distance.x, max(distance.y, distance.z));
     uint lod = uint(ceil(max(log2(largest / pc.settings.base_lod_radius), 0)));
 
-    float spacing = pc.settings.base_spacing * (1u << lod);
+    float spacing = calculate_spacing(pc.settings.base_spacing, 0, lod);
     Key key = encode_probe(quantize(world.xyz, spacing), lod);
     pc.table.insert(key);
 }
@@ -82,7 +82,7 @@ void debug_probes(uint3 dispatchThreadID : SV_DispatchThreadID, uniform DebugPus
     Key key = pc.table.get_key(index);
     if (key == Key::maxValue) return;
     int4 probe = decode_probe(key);
-    float spacing = pc.settings.base_spacing * (1u << (probe.w + pc.cascade));
+    float spacing = calculate_spacing(pc.settings.base_spacing, pc.cascade, probe.w);
     float3 center = cell_center(probe.xyz, spacing);
     pc.debug.add_box(center, float(pc.cascade + 1) * spacing * 0.1, pair_to_color(probe.w, pc.cascade));
 }
