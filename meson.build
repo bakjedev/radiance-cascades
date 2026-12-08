@@ -47,6 +47,7 @@ sources = files(
     'src/render/render_backend.cpp',
     'src/render/renderer_2d.cpp',
     'src/render/renderer_3d.cpp',
+    'src/render/gpu_cascades.cpp',
     'src/vulkan/instance.cpp',
     'src/vulkan/device.cpp',
     'src/vulkan/swapchain.cpp',

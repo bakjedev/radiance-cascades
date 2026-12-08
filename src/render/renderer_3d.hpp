@@ -1,8 +1,35 @@
 #pragma once
-#include "gpu_hash_table.hpp"
+#include "gpu_cascades.hpp"
 #include "render_backend.hpp"
 #include "renderer_interface.hpp"
 #include "src/vulkan/buffer.hpp"
+
+struct Renderer3DConfig {
+  uint64_t version = 0;
+
+  struct BlitConfig {
+    bool aces = true;
+    float exposure = 1.0f;
+  } blit;
+
+  struct LightConfig {
+    glm::vec3 sun_dir = glm::normalize(glm::vec3(0.3f, 1.0f, 0.2f));
+    glm::vec3 sun_color = glm::vec3(1.0f, 0.95f, 0.9f);
+    float sun_intensity = 1.0f;
+    glm::vec3 ambient = glm::vec3(0.03f, 0.045f, 0.07f);
+    glm::vec3 ambient_indirect = glm::vec3(0.02f, 0.017f, 0.013f);
+  } lighting;
+
+  struct DebugConfig {
+    bool show_probes = false;
+  } debug;
+
+  struct Cascades {
+    uint32_t cascades = 5;
+    uint32_t base_probes = 1 << 18;
+    float base_spacing = 0.5f;
+  } cascades;
+};
 
 class Renderer3D : public RenderBackend {
 public:
@@ -19,26 +46,9 @@ public:
   void submit_light(const PointLightSubmission& submission);
   void submit_light(const SpotLightSubmission& submission);
 
-  struct Renderer3DConfig {
-    struct BlitConfig {
-      bool aces = true;
-      float exposure = 1.0f;
-    } blit;
+  using Config = Renderer3DConfig;
 
-    struct LightConfig {
-      glm::vec3 sun_dir = glm::normalize(glm::vec3(0.3f, 1.0f, 0.2f));
-      glm::vec3 sun_color = glm::vec3(1.0f, 0.95f, 0.9f);
-      float sun_intensity = 1.0f;
-      glm::vec3 ambient = glm::vec3(0.03f, 0.045f, 0.07f);
-      glm::vec3 ambient_indirect = glm::vec3(0.02f, 0.017f, 0.013f);
-    } lighting;
-
-    struct DebugConfig {
-      bool show_probes = false;
-    } debug;
-  };
-
-  Renderer3DConfig& config() { return config_; }
+  Config& config() { return config_; }
 
 private:
   static constexpr uint32_t max_geometries = 1 << 16;
@@ -178,7 +188,7 @@ private:
   };
 
   RenderInfo info_{};
-  Renderer3DConfig config_{};
+  Config config_{};
 
   std::vector<Vertex> vertices_;
   std::vector<uint32_t> indices_;
@@ -201,7 +211,7 @@ private:
   std::vector<Light> spot_lights_;
 
   FrameData frame_data_{};
-  CascadedShadows cascades_{};
+  CascadedShadows cascaded_shadows_{};
   LightsData lights_data_{};
 
   vk::DeviceSize frame_data_base_{};
@@ -211,10 +221,7 @@ private:
   std::vector<vk::UniqueSampler> samplers_;
   vk::UniqueSampler cascaded_shadow_sampler_;
 
-  std::optional<GpuHashTable> test_table_;
-  fwrk::ResourceID table_entries_id_;
-  fwrk::ResourceID table_counter_id_;
-  fwrk::ResourceID table_keys_id_;
+  std::optional<Cascades> cascades_;
 
   std::optional<Buffer> probe_indirect_dispatch_buffer_;
   fwrk::ResourceID probe_indirect_dispatch_buffer_id_;

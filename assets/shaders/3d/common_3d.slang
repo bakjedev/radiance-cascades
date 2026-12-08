@@ -33,3 +33,9 @@ public struct Cascades {
     public float blend;
     public float2 pad;
 }
+
+public struct CascadesSettings {
+    public uint32_t cascades;
+    public uint32_t base_probes;
+    public float base_spacing;
+}

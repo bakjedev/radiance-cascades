@@ -4,6 +4,7 @@
 #include <glm/ext/matrix_transform.hpp>
 
 #include "imgui_impl_vulkan.h"
+#include "src/render/gpu_hash_table.hpp"
 #include "src/vulkan/descriptor.hpp"
 #include "src/vulkan/pipeline.hpp"
 
@@ -33,6 +34,7 @@ namespace {
   struct ProbesPushConstant {
     GpuHashTable::Handle table;
     uint64_t frame_data;
+    uint64_t settings;
     uint32_t depth_id;
     uint32_t width;
     uint32_t height;
@@ -49,6 +51,7 @@ namespace {
     GpuHashTable::Handle table;
     DebugRenderer debug;
     uint64_t frame_data;
+    uint64_t settings;
     uint32_t width;
     uint32_t height;
   };
@@ -141,14 +144,7 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
   create_sampler();
   create_pipelines(create_info);
   initialize_filters();
-
-  test_table_.emplace(device_, 1920 * 1080 / 10);
-  table_entries_id_ = context_.import_buffer({.size = vk::WholeSize, .state = fwrk::PhysicalState::Undefined},
-                                             test_table_->get_entry_buffer().buffer());
-  table_counter_id_ = context_.import_buffer({.size = vk::WholeSize, .state = fwrk::PhysicalState::Undefined},
-                                             test_table_->get_counter_buffer().buffer());
-  table_keys_id_ = context_.import_buffer({.size = vk::WholeSize, .state = fwrk::PhysicalState::Undefined},
-                                          test_table_->get_keys_buffer().buffer());
+  cascades_.emplace(device_, immediate_, context_, config_);
 }
 
 Renderer3D::~Renderer3D() { device_.get().waitIdle(); }
@@ -185,6 +181,10 @@ void Renderer3D::render(RenderInfo info)
   update_cascades();
 
   update_filters();
+
+  if (cascades_->update(config_)) {
+    should_compile_ = true;
+  }
 
   if (should_compile_) {
     should_compile_ = false;
@@ -373,21 +373,29 @@ void Renderer3D::compile()
       .set_should_render(false) // begin and end rendering manually
       .set_execute([this](vk::CommandBuffer cmd) { shadow_pass(cmd); });
 
-  graph.add_compute_pass("Create probes")
-      .set_image_read({.resource = {.id = depth_id_}})
-      .set_buffer_transfer_dst({.resource = {.id = table_entries_id_}}) // |
-      .set_buffer_transfer_dst({.resource = {.id = table_counter_id_}}) // |
-      .set_buffer_transfer_dst({.resource = {.id = table_keys_id_}}) //    | all set to storage write inside pass
-      .set_execute([this](vk::CommandBuffer cmd) { probes_pass(cmd); });
+  {
+    auto& pass_builder = graph.add_compute_pass("Create probes")
+                             .set_image_read({.resource = {.id = depth_id_}})
+                             .set_execute([this](vk::CommandBuffer cmd) { probes_pass(cmd); });
+
+    for (const auto& ids: cascades_->get_hash_tables_ids()) {
+      pass_builder.set_buffer_transfer_dst({.resource = {.id = ids.entries}});
+      pass_builder.set_buffer_transfer_dst({.resource = {.id = ids.counter}});
+      pass_builder.set_buffer_transfer_dst({.resource = {.id = ids.keys}});
+    }
+  }
 
   if (config_.debug.show_probes) {
-    graph.add_compute_pass("Create probe debug")
-        .set_storage_buffer_read({.resource = {.id = table_counter_id_}})
-        .set_storage_buffer_read({.resource = {.id = table_keys_id_}})
-        .set_storage_buffer_write({.resource = {.id = line_vertex_buffer_id_}})
-        .set_storage_buffer_write({.resource = {.id = line_counter_buffer_id_}})
-        .set_storage_buffer_write({.resource = {.id = probe_indirect_dispatch_buffer_id_}})
-        .set_execute([this](vk::CommandBuffer cmd) { probes_debug_pass(cmd); });
+    auto& pass_builder = graph.add_compute_pass("Create probe debug")
+                             .set_storage_buffer_write({.resource = {.id = line_vertex_buffer_id_}})
+                             .set_storage_buffer_write({.resource = {.id = line_counter_buffer_id_}})
+                             .set_storage_buffer_write({.resource = {.id = probe_indirect_dispatch_buffer_id_}})
+                             .set_execute([this](vk::CommandBuffer cmd) { probes_debug_pass(cmd); });
+
+    for (const auto& ids: cascades_->get_hash_tables_ids()) {
+      pass_builder.set_buffer_transfer_dst({.resource = {.id = ids.counter}});
+      pass_builder.set_buffer_transfer_dst({.resource = {.id = ids.keys}});
+    }
   }
 
   graph.add_compute_pass("Composite")
@@ -541,12 +549,12 @@ void Renderer3D::cascaded_shadow_pass(vk::CommandBuffer cmd) const
     attachment_info.setImageView(cascaded_shadow_views_[i].get());
     cmd.beginRendering(&rendering_info);
 
-    const float filter_texels = cascades_.filter_radius_per_texel[static_cast<int>(i)];
+    const float filter_texels = cascaded_shadows_.filter_radius_per_texel[static_cast<int>(i)];
     cmd.setDepthBias(0.0f, (filter_texels + 2.0f) / static_cast<float>(CascadedShadows::Resolution),
                      filter_texels + 1.0f);
 
     const ShadowPushConstant push_constant{
-        .view_proj = cascades_.world_to_shadow_clip[i],
+        .view_proj = cascaded_shadows_.world_to_shadow_clip[i],
         .geometries = geometries_buffer_->device_address().value() + geometries_size_ * current_frame_,
     };
 
@@ -560,7 +568,10 @@ void Renderer3D::cascaded_shadow_pass(vk::CommandBuffer cmd) const
 
 void Renderer3D::probes_pass(vk::CommandBuffer cmd)
 {
-  test_table_->clear(cmd);
+  const auto tables = cascades_->get_hash_tables();
+  const auto ids = cascades_->get_hash_tables_ids();
+
+  tables[0].clear(cmd);
 
   const auto entries_barrier = vk::BufferMemoryBarrier2{}
                                    .setSrcStageMask(vk::PipelineStageFlagBits2::eTransfer)
@@ -571,26 +582,27 @@ void Renderer3D::probes_pass(vk::CommandBuffer cmd)
                                    .setDstQueueFamilyIndex(vk::QueueFamilyIgnored)
                                    .setSize(vk::WholeSize)
                                    .setOffset(0)
-                                   .setBuffer(test_table_->get_entry_buffer().buffer());
+                                   .setBuffer(tables[0].get_entry_buffer().buffer());
   auto counter_barrier = entries_barrier;
-  counter_barrier.setBuffer(test_table_->get_counter_buffer().buffer());
+  counter_barrier.setBuffer(tables[0].get_counter_buffer().buffer());
   auto keys_barrier = entries_barrier;
-  keys_barrier.setBuffer(test_table_->get_keys_buffer().buffer());
+  keys_barrier.setBuffer(tables[0].get_keys_buffer().buffer());
   std::array barriers{entries_barrier, counter_barrier, keys_barrier};
   cmd.pipelineBarrier2(vk::DependencyInfo{}.setBufferMemoryBarriers(barriers));
   context_.update_resource_tracked_state(
-      table_entries_id_, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+      ids[0].entries, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
   context_.update_resource_tracked_state(
-      table_counter_id_, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+      ids[0].counter, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
   context_.update_resource_tracked_state(
-      table_keys_id_, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+      ids[0].keys, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
 
   cmd.bindPipeline(vk::PipelineBindPoint::eCompute, probes_pipeline_.get());
 
   const ProbesPushConstant push_constant{
-      .table = test_table_->create_handle(),
+      .table = tables[0].create_handle(),
       .frame_data =
           frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
+      .settings = cascades_->get_settings_buffer(),
       .depth_id = DepthTexture,
       .width = info_.window_size.first,
       .height = info_.window_size.second,
@@ -606,9 +618,11 @@ void Renderer3D::probes_pass(vk::CommandBuffer cmd)
 
 void Renderer3D::probes_debug_pass(vk::CommandBuffer cmd)
 {
+  const auto tables = cascades_->get_hash_tables();
+
   cmd.bindPipeline(vk::PipelineBindPoint::eCompute, probes_indirect_dispatch_pipeline_.get());
 
-  const auto table = test_table_->create_handle();
+  const auto table = tables[0].create_handle();
   const IndirectDispatchPushConstant dispatch_push_constant{
       .table = table,
       .command = probe_indirect_dispatch_buffer_->device_address().value(),
@@ -643,6 +657,7 @@ void Renderer3D::probes_debug_pass(vk::CommandBuffer cmd)
                 .max_lines = max_debug_lines},
       .frame_data =
           frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
+      .settings = cascades_->get_settings_buffer(),
       .width = info_.window_size.first,
       .height = info_.window_size.second,
   };
@@ -1018,7 +1033,7 @@ void Renderer3D::update_filters() const
   filter_mapping[FilterLayout::Raster].planes = extract_frustum_planes(info_.projection * info_.view);
 
   for (uint32_t i = 0; i < CascadedShadows::Count; i++) {
-    filter_mapping[FilterLayout::cascade(i)].planes = extract_frustum_planes(cascades_.world_to_shadow_clip[i]);
+    filter_mapping[FilterLayout::cascade(i)].planes = extract_frustum_planes(cascaded_shadows_.world_to_shadow_clip[i]);
   }
 
   for (uint32_t i = 0; i < std::min(point_shadow_count_, max_point_shadows); i++) {
@@ -1739,20 +1754,20 @@ void Renderer3D::update_cascades()
 
     const glm::mat4 light_to_shadow_clip = glm::ortho(box_left, box_right, box_bottom, box_top, -box_near, -box_far);
 
-    cascades_.world_to_shadow_clip[i] = light_to_shadow_clip * light_view;
-    cascades_.world_units_per_texel[static_cast<int>(i)] = world_units_per_texel;
-    cascades_.filter_radius_per_texel[static_cast<int>(i)] =
+    cascaded_shadows_.world_to_shadow_clip[i] = light_to_shadow_clip * light_view;
+    cascaded_shadows_.world_units_per_texel[static_cast<int>(i)] = world_units_per_texel;
+    cascaded_shadows_.filter_radius_per_texel[static_cast<int>(i)] =
         glm::clamp(CascadedShadows::FilterRadius / world_units_per_texel, 1.0f, 4.0f);
 
     slice_near = slice_far;
   }
 
-  cascades_.inv_res = 1.0 / CascadedShadows::Resolution;
-  cascades_.blend = CascadedShadows::Blend;
+  cascaded_shadows_.inv_res = 1.0 / CascadedShadows::Resolution;
+  cascaded_shadows_.blend = CascadedShadows::Blend;
 
   std::memcpy(
       frame_info_buffer_->get_mapped_data<std::byte>() + cascades_base_ + sizeof(CascadedShadows) * current_frame_,
-      &cascades_, sizeof(CascadedShadows));
+      &cascaded_shadows_, sizeof(CascadedShadows));
 }
 
 uint32_t Renderer3D::pack_texture_index(const MaterialInfo::Textures::Texture& texture)

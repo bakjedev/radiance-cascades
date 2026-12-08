@@ -6,6 +6,7 @@ import debug_renderer;
 struct InsertPushConstant {
     HashTable table;
     FrameData* frame_data;
+    CascadesSettings* settings;
     uint depth_id;
     uint width;
     uint height;
@@ -31,7 +32,7 @@ void insert_probes(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InsertP
     float4 world = mul(pc.frame_data.inv_view_proj, clip);
     world.xyz /= world.w;
 
-    Key key = encode_probe(quantize(world.xyz, 0.5), 0);
+    Key key = encode_probe(quantize(world.xyz, pc.settings.base_spacing), 0);
     pc.table.insert(key);
 }
 
@@ -39,6 +40,7 @@ struct DebugPushConstant {
     HashTable table;
     DebugRenderer debug;
     FrameData* frame_data;
+    CascadesSettings* settings;
     uint width;
     uint height;
 }
@@ -53,7 +55,7 @@ void debug_probes(uint3 dispatchThreadID : SV_DispatchThreadID, uniform DebugPus
 
     Key key = pc.table.get_key(index);
     int4 probe = decode_probe(key);
-    float3 center = cell_center(probe.xyz, 0.5);
+    float3 center = cell_center(probe.xyz, pc.settings.base_spacing);
     pc.debug.add_box(center, 0.1, float3(0.0, 1.0, 0.0));
 }
 

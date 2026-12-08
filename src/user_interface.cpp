@@ -111,6 +111,9 @@ void UserInterface::renderer_3d_panel([[maybe_unused]] Renderer3D& renderer)
   auto& cfg = renderer.config();
   ImGui::Begin("Config");
 
+  ImGui::BeginGroup();
+
+  ImGui::SeparatorText("Directional light");
   auto& dir = cfg.lighting.sun_dir;
   if (ImGui::DragFloat3("Sun direction", glm::value_ptr(dir), 0.01f, -1.0f, 1.0f)) {
     if (glm::dot(dir, dir) > 1e-6f) {
@@ -125,11 +128,37 @@ void UserInterface::renderer_3d_panel([[maybe_unused]] Renderer3D& renderer)
   ImGui::ColorEdit3("Ambient", glm::value_ptr(cfg.lighting.ambient));
   ImGui::ColorEdit3("Ambient indirect", glm::value_ptr(cfg.lighting.ambient_indirect));
 
+  ImGui::SeparatorText("Post processing");
   ImGui::Checkbox("ACES", &cfg.blit.aces);
   ImGui::SliderFloat("Exposure", &cfg.blit.exposure, 0.0f, 10.0f);
 
+  ImGui::SeparatorText("Debug");
   if (ImGui::Checkbox("Show probes", &cfg.debug.show_probes)) {
     renderer.request_recompile();
+  }
+
+  ImGui::SeparatorText("Radiance Cascades");
+  {
+    constexpr uint32_t step = 1;
+    if (ImGui::InputScalar("Cascades", ImGuiDataType_U32, &cfg.cascades.cascades, &step))
+      cfg.cascades.cascades = std::clamp(cfg.cascades.cascades, 1u, 10u);
+  }
+  {
+    const uint32_t prev = cfg.cascades.base_probes;
+    constexpr uint32_t step = 1;
+    if (ImGui::InputScalar("Base probes", ImGuiDataType_U32, &cfg.cascades.base_probes, &step)) {
+      uint32_t value = std::clamp(cfg.cascades.base_probes, 1u, 1u << 31);
+      value = value > prev ? std::bit_ceil(value) : std::bit_floor(value); // snap to powers of 2
+      cfg.cascades.base_probes = value;
+    }
+  }
+  if (ImGui::InputFloat("Base spacing", &cfg.cascades.base_spacing))
+    cfg.cascades.base_spacing = std::max(cfg.cascades.base_spacing, 0.1f);
+
+  ImGui::EndGroup();
+
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
+    cfg.version += 1;
   }
 
   ImGui::End();

@@ -1,0 +1,102 @@
+#include "gpu_cascades.hpp"
+#include <framework/context.hpp>
+#include "renderer_3d.hpp"
+#include "src/render/gpu_hash_table.hpp"
+
+Cascades::Cascades(const Device& device, ImmediateSubmit& immediate, fwrk::Context& context,
+                   const Renderer3DConfig& config)
+{
+  device_ = &device;
+  immediate_ = &immediate;
+  context_ = &context;
+
+  create_settings_buffer();
+  update_settings(config);
+  create_hash_tables();
+}
+
+void Cascades::create_hash_tables()
+{
+  device_->get().waitIdle();
+  hash_tables_.clear();
+  hash_tables_.reserve(settings_.cascades);
+  hash_tables_ids_.resize(settings_.cascades);
+  for (uint32_t i = 0; i < settings_.cascades; i++) {
+    auto& hash_table = hash_tables_.emplace_back(*device_, settings_.base_probes >> i);
+    auto& [entries_id, counter_id, keys_id] = hash_tables_ids_[i];
+    auto info = fwrk::BufferImportInfo{.size = vk::WholeSize, .state = fwrk::PhysicalState::Undefined};
+
+    info.size = hash_table.get_entry_buffer().size();
+    if (entries_id) {
+      context_->update_buffer(entries_id, info, hash_table.get_entry_buffer().buffer());
+    } else {
+      entries_id = context_->import_buffer(info, hash_table.get_entry_buffer().buffer());
+    }
+
+    info.size = hash_table.get_counter_buffer().size();
+    if (counter_id) {
+      context_->update_buffer(counter_id, info, hash_table.get_counter_buffer().buffer());
+    } else {
+      counter_id = context_->import_buffer(info, hash_table.get_counter_buffer().buffer());
+    }
+
+    info.size = hash_table.get_keys_buffer().size();
+    if (keys_id) {
+      context_->update_buffer(keys_id, info, hash_table.get_keys_buffer().buffer());
+    } else {
+      keys_id = context_->import_buffer(info, hash_table.get_keys_buffer().buffer());
+    }
+  }
+}
+
+void Cascades::create_settings_buffer()
+{
+  auto settings_buffer_desc =
+      BufferDesc{}
+          .set_size(sizeof(Settings))
+          .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst)
+          .set_debug_name("Cascades Settings");
+  settings_buffer_.emplace(device_->get_allocator(), device_->get(), settings_buffer_desc);
+
+  settings_buffer_desc.set_allocate_flags(VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                                          VMA_ALLOCATION_CREATE_MAPPED_BIT);
+  settings_buffer_desc.set_usage(vk::BufferUsageFlagBits::eTransferSrc);
+  settings_staging_buffer_.emplace(device_->get_allocator(), device_->get(), settings_buffer_desc);
+}
+
+bool Cascades::update(const Renderer3DConfig& config)
+{
+  if (config.version <= settings_version_) return false;
+  settings_version_ = config.version;
+  const bool recreate_hash_tables =
+      config.cascades.cascades != settings_.cascades || config.cascades.base_probes != settings_.base_probes;
+  update_settings(config);
+  if (recreate_hash_tables) create_hash_tables();
+  return recreate_hash_tables;
+}
+
+uint64_t Cascades::get_settings_buffer() const { return settings_buffer_->device_address().value(); }
+
+std::span<const GpuHashTable> Cascades::get_hash_tables() const { return hash_tables_; }
+std::span<const Cascades::BufferIDs> Cascades::get_hash_tables_ids() const { return hash_tables_ids_; }
+
+void Cascades::update_settings(const Renderer3DConfig& config)
+{
+  settings_.cascades = config.cascades.cascades;
+  settings_.base_probes = config.cascades.base_probes;
+  settings_.base_spacing = config.cascades.base_spacing;
+
+  if (!settings_staging_buffer_ || !settings_buffer_) return;
+
+  std::memcpy(settings_staging_buffer_->get_mapped_data(), &settings_, sizeof(Settings));
+
+  immediate_->submit([this](vk::CommandBuffer cmd) {
+    vk::BufferCopy2 region{};
+    region.setSize(sizeof(Settings));
+    vk::CopyBufferInfo2 info{};
+    info.setSrcBuffer(settings_staging_buffer_->buffer());
+    info.setDstBuffer(settings_buffer_->buffer());
+    info.setRegions(region);
+    cmd.copyBuffer2(&info);
+  });
+}

@@ -1,0 +1,51 @@
+#pragma once
+#include <vector>
+#include "framework/types/resource.hpp"
+#include "src/vulkan/buffer.hpp"
+
+class GpuHashTable;
+struct Renderer3DConfig;
+namespace fwrk {
+  class Context;
+}
+class ImmediateSubmit;
+class Device;
+
+class Cascades {
+public:
+  struct BufferIDs {
+    fwrk::ResourceID entries;
+    fwrk::ResourceID counter;
+    fwrk::ResourceID keys;
+  };
+
+  Cascades(const Device& device, ImmediateSubmit& immediate, fwrk::Context& context, const Renderer3DConfig& config);
+
+  bool update(const Renderer3DConfig& config);
+
+  [[nodiscard]] uint64_t get_settings_buffer() const;
+
+  [[nodiscard]] std::span<const GpuHashTable> get_hash_tables() const;
+  [[nodiscard]] std::span<const BufferIDs> get_hash_tables_ids() const;
+
+private:
+  void update_settings(const Renderer3DConfig& config);
+  void create_settings_buffer();
+  void create_hash_tables();
+
+  const Device* device_;
+  ImmediateSubmit* immediate_;
+  fwrk::Context* context_;
+
+  std::vector<GpuHashTable> hash_tables_;
+  std::vector<BufferIDs> hash_tables_ids_;
+
+  struct Settings {
+    uint32_t cascades;
+    uint32_t base_probes;
+    float base_spacing;
+  } settings_{};
+  std::optional<Buffer> settings_buffer_;
+  std::optional<Buffer> settings_staging_buffer_;
+  uint64_t settings_version_ = 0;
+};
