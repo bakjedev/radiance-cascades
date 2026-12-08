@@ -18,9 +18,10 @@ public:
     uint32_t capacity_mask;
   };
 
-  GpuHashTable(const Device& device, const uint32_t entry_count)
+  GpuHashTable(const Device& device, const uint32_t entry_count, const uint32_t load_factor = 2)
   {
-    const uint32_t count = std::bit_ceil(entry_count * 4); // * 4 for load factor and round up to nearest power of 2
+    const uint32_t count =
+        std::bit_ceil(entry_count * load_factor); // load factor to give space for open addressing and round up to nearest power of 2 for mask
 
     entry_buffer_.emplace(
         device.get_allocator(), device.get(),
@@ -37,7 +38,7 @@ public:
     keys_buffer_.emplace(
         device.get_allocator(), device.get(),
         BufferDesc{}
-            .set_size(sizeof(Entry::key) * entry_count)
+            .set_size(sizeof(Entry::key) * count)
             .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst));
 
     capacity_mask_ = count - 1;

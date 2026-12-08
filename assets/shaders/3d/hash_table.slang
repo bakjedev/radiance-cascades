@@ -63,6 +63,9 @@ public struct HashTable {
             if (stored_key == Key::maxValue) {
                 return uint32_t::maxValue;
             }
+
+            idx = (idx + 1) & capacity_mask;                    
+            i++;
         }
         return uint32_t::maxValue;
     }

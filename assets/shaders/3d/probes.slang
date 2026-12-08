@@ -54,6 +54,7 @@ void debug_probes(uint3 dispatchThreadID : SV_DispatchThreadID, uniform DebugPus
     if (index >= pc.table.size()) return;
 
     Key key = pc.table.get_key(index);
+    if (key == Key::maxValue) return;
     int4 probe = decode_probe(key);
     float3 center = cell_center(probe.xyz, pc.settings.base_spacing);
     pc.debug.add_box(center, 0.1, float3(0.0, 1.0, 0.0));
