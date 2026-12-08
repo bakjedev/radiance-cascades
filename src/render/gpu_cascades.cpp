@@ -85,6 +85,7 @@ void Cascades::update_settings(const Renderer3DConfig& config)
   settings_.cascades = config.cascades.cascades;
   settings_.base_probes = config.cascades.base_probes;
   settings_.base_spacing = config.cascades.base_spacing;
+  settings_.base_lod_radius = config.cascades.base_lod_radius;
 
   if (!settings_staging_buffer_ || !settings_buffer_) return;
 

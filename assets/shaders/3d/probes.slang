@@ -16,7 +16,7 @@ struct InsertPushConstant {
 
 [shader("compute")]
 [numthreads(8, 8)]
-void insert_probes(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InsertPushConstant pc) {
+void init_c0(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InsertPushConstant pc) {
     uint2 local = dispatchThreadID.xy;
     uint2 size = uint2(pc.width, pc.height);
     if (any(local >= size)) return;
@@ -32,7 +32,12 @@ void insert_probes(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InsertP
     float4 world = mul(pc.frame_data.inv_view_proj, clip);
     world.xyz /= world.w;
 
-    Key key = encode_probe(quantize(world.xyz, pc.settings.base_spacing), 0);
+    float3 distance = abs(world.xyz - pc.frame_data.camera_pos);
+    float largest = max(distance.x, max(distance.y, distance.z));
+    uint lod = uint(ceil(max(log2(largest / pc.settings.base_lod_radius), 0)));
+
+    float spacing = pc.settings.base_spacing * (1u << lod);
+    Key key = encode_probe(quantize(world.xyz, spacing), lod);
     pc.table.insert(key);
 }
 
@@ -56,8 +61,9 @@ void debug_probes(uint3 dispatchThreadID : SV_DispatchThreadID, uniform DebugPus
     Key key = pc.table.get_key(index);
     if (key == Key::maxValue) return;
     int4 probe = decode_probe(key);
-    float3 center = cell_center(probe.xyz, pc.settings.base_spacing);
-    pc.debug.add_box(center, 0.1, float3(0.0, 1.0, 0.0));
+    float spacing = pc.settings.base_spacing * (1u << probe.w);
+    float3 center = cell_center(probe.xyz, spacing);
+    pc.debug.add_box(center, 0.1, id_to_color(probe.w));
 }
 
 struct DispatchCommand {

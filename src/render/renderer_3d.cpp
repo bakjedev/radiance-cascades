@@ -31,7 +31,7 @@ namespace {
     uint64_t geometries;
   };
 
-  struct ProbesPushConstant {
+  struct InitC0PushConstant {
     GpuHashTable::Handle table;
     uint64_t frame_data;
     uint64_t settings;
@@ -178,7 +178,7 @@ void Renderer3D::render(RenderInfo info)
 
   update_frame_data();
 
-  update_cascades();
+  update_cascaded_shadows();
 
   update_filters();
 
@@ -374,9 +374,9 @@ void Renderer3D::compile()
       .set_execute([this](vk::CommandBuffer cmd) { shadow_pass(cmd); });
 
   {
-    auto& pass_builder = graph.add_compute_pass("Create probes")
+    auto& pass_builder = graph.add_compute_pass("Initialize C0")
                              .set_image_read({.resource = {.id = depth_id_}})
-                             .set_execute([this](vk::CommandBuffer cmd) { probes_pass(cmd); });
+                             .set_execute([this](vk::CommandBuffer cmd) { init_c0_pass(cmd); });
 
     for (const auto& ids: cascades_->get_hash_tables_ids()) {
       pass_builder.set_buffer_transfer_dst({.resource = {.id = ids.entries}});
@@ -566,7 +566,7 @@ void Renderer3D::cascaded_shadow_pass(vk::CommandBuffer cmd) const
   }
 }
 
-void Renderer3D::probes_pass(vk::CommandBuffer cmd)
+void Renderer3D::init_c0_pass(vk::CommandBuffer cmd)
 {
   const auto tables = cascades_->get_hash_tables();
   const auto ids = cascades_->get_hash_tables_ids();
@@ -596,9 +596,9 @@ void Renderer3D::probes_pass(vk::CommandBuffer cmd)
   context_.update_resource_tracked_state(
       ids[0].keys, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
 
-  cmd.bindPipeline(vk::PipelineBindPoint::eCompute, probes_pipeline_.get());
+  cmd.bindPipeline(vk::PipelineBindPoint::eCompute, init_c0_pipeline_.get());
 
-  const ProbesPushConstant push_constant{
+  const InitC0PushConstant push_constant{
       .table = tables[0].create_handle(),
       .frame_data =
           frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
@@ -608,7 +608,7 @@ void Renderer3D::probes_pass(vk::CommandBuffer cmd)
       .height = info_.window_size.second,
   };
 
-  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(ProbesPushConstant),
+  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(InitC0PushConstant),
                     &push_constant);
 
   const uint32_t gx = (info_.window_size.first + 7) / 8;
@@ -1055,7 +1055,7 @@ void Renderer3D::update_frame_data()
   frame_data_.ambient = config_.lighting.ambient;
   frame_data_.ambient_indirect = config_.lighting.ambient_indirect;
   frame_data_.inv_view_proj = glm::inverse(info_.projection * info_.view);
-  frame_data_.camera_pos = -glm::vec3(info_.view[3]) * glm::mat3(info_.view);
+  if (!config_.debug.pause_cam_pos) frame_data_.camera_pos = -glm::vec3(info_.view[3]) * glm::mat3(info_.view);
   std::memcpy(frame_info_buffer_->get_mapped_data<std::byte>() + sizeof(FrameData) * current_frame_, &frame_data_,
               sizeof(FrameData));
 }
@@ -1369,14 +1369,14 @@ void Renderer3D::create_pipelines(const RendererCreateInfo& create_info)
     {
       const ComputePipelineDesc probes_pipeline_desc{
           .module = probes_shader_module_.get(),
-          .entry = "insert_probes",
+          .entry = "init_c0",
           .layout = pipeline_layout_.get(),
       };
 
-      probes_pipeline_ = create_compute_pipeline(device_.get(), probes_pipeline_desc);
+      init_c0_pipeline_ = create_compute_pipeline(device_.get(), probes_pipeline_desc);
 
-      debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(probes_pipeline_.get()),
-                                      "Probes Pipeline");
+      debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(init_c0_pipeline_.get()),
+                                      "Initialize C0 Pipeline");
     }
 
     {
@@ -1698,7 +1698,7 @@ void Renderer3D::update_descriptors()
   writer.update(device_.get(), bindless_descriptor_set_);
 }
 
-void Renderer3D::update_cascades()
+void Renderer3D::update_cascaded_shadows()
 {
   const glm::mat4 camera_world = glm::inverse(info_.view);
   const auto camera_pos = glm::vec3(camera_world[3]);

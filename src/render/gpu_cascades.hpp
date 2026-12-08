@@ -44,6 +44,7 @@ private:
     uint32_t cascades;
     uint32_t base_probes;
     float base_spacing;
+    float base_lod_radius;
   } settings_{};
   std::optional<Buffer> settings_buffer_;
   std::optional<Buffer> settings_staging_buffer_;

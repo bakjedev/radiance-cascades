@@ -22,12 +22,14 @@ struct Renderer3DConfig {
 
   struct DebugConfig {
     bool show_probes = false;
+    bool pause_cam_pos = false;
   } debug;
 
   struct Cascades {
     uint32_t cascades = 5;
     uint32_t base_probes = 1 << 18;
     float base_spacing = 0.5f;
+    float base_lod_radius = 10.0f;
   } cascades;
 };
 
@@ -264,7 +266,7 @@ private:
   vk::UniquePipeline shadow_pipeline_;
 
   vk::UniqueShaderModule probes_shader_module_;
-  vk::UniquePipeline probes_pipeline_;
+  vk::UniquePipeline init_c0_pipeline_;
   vk::UniquePipeline probes_debug_pipeline_;
   vk::UniquePipeline probes_indirect_dispatch_pipeline_;
 
@@ -322,7 +324,7 @@ private:
   void raster_pass(vk::CommandBuffer cmd) const;
   void shadow_pass(vk::CommandBuffer cmd) const;
   void cascaded_shadow_pass(vk::CommandBuffer cmd) const;
-  void probes_pass(vk::CommandBuffer cmd);
+  void init_c0_pass(vk::CommandBuffer cmd);
   void probes_debug_pass(vk::CommandBuffer cmd);
   void composite_pass(vk::CommandBuffer cmd) const;
   void blit_pass(vk::CommandBuffer cmd) const;
@@ -342,7 +344,7 @@ private:
 
   void update_descriptors();
 
-  void update_cascades();
+  void update_cascaded_shadows();
 
   void create_render_targets(vk::Extent2D extent);
 

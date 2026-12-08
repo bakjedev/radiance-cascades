@@ -38,4 +38,10 @@ public struct CascadesSettings {
     public uint32_t cascades;
     public uint32_t base_probes;
     public float base_spacing;
+    public float base_lod_radius;
+}
+
+public float3 id_to_color(uint id) {
+    float h = (id * 2654435769u) * (1.0 / (float(uint32_t::maxValue) + 1.0));
+    return saturate(abs(frac(h + float3(0, 2, 1) / 3.0) * 6.0 - 3.0) - 1.0) * 0.8 + 0.15;
 }
