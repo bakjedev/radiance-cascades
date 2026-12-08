@@ -3,7 +3,7 @@ import common_3d;
 import probe;
 import debug_renderer;
 
-struct InsertPushConstant {
+struct InitC0PushConstant {
     HashTable table;
     FrameData* frame_data;
     CascadesSettings* settings;
@@ -16,7 +16,7 @@ struct InsertPushConstant {
 
 [shader("compute")]
 [numthreads(8, 8)]
-void init_c0(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InsertPushConstant pc) {
+void init_c0(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InitC0PushConstant pc) {
     uint2 local = dispatchThreadID.xy;
     uint2 size = uint2(pc.width, pc.height);
     if (any(local >= size)) return;
@@ -41,16 +41,37 @@ void init_c0(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InsertPushCon
     pc.table.insert(key);
 }
 
+static const uint GROUP = 64;
+
+struct InitCascadesPushConstant {
+    HashTable lower_table;
+    HashTable higher_table;
+    DispatchCommand* command;
+    CascadesSettings* settings;
+    uint cascade;
+}
+
+[shader("compute")]
+[numthreads(GROUP)]
+void init_cascades(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InitCascadesPushConstant pc) {
+    uint index = dispatchThreadID.x;
+    if (index >= pc.command.count) return;
+
+    Key lower_key = pc.lower_table.get_key(index);
+    if (lower_key == Key::maxValue) return;
+    int4 lower_probe = decode_probe(lower_key);
+
+    Key key = encode_probe(lower_probe.xyz >> pc.cascade, lower_probe.w);
+    pc.higher_table.insert(key);
+}
+
 struct DebugPushConstant {
     HashTable table;
     DebugRenderer debug;
     FrameData* frame_data;
     CascadesSettings* settings;
-    uint width;
-    uint height;
+    uint cascade;
 }
-
-static const uint GROUP = 64;
 
 [shader("compute")]
 [numthreads(GROUP)]
@@ -61,13 +82,14 @@ void debug_probes(uint3 dispatchThreadID : SV_DispatchThreadID, uniform DebugPus
     Key key = pc.table.get_key(index);
     if (key == Key::maxValue) return;
     int4 probe = decode_probe(key);
-    float spacing = pc.settings.base_spacing * (1u << probe.w);
+    float spacing = pc.settings.base_spacing * (1u << (probe.w + pc.cascade));
     float3 center = cell_center(probe.xyz, spacing);
-    pc.debug.add_box(center, 0.1, id_to_color(probe.w));
+    pc.debug.add_box(center, float(pc.cascade + 1) * spacing * 0.1, pair_to_color(probe.w, pc.cascade));
 }
 
 struct DispatchCommand {
     uint x, y, z;
+    uint count;
 }
 
 struct IndirectDispatchPushConstant {
@@ -83,4 +105,5 @@ void set_indirect_dispatch(uniform IndirectDispatchPushConstant pc) {
     pc.command.x = min(groups, 65535u);
     pc.command.y = 1;
     pc.command.z = 1;
+    pc.command.count = count;
 }

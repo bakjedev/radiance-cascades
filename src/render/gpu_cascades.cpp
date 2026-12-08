@@ -47,6 +47,22 @@ void Cascades::create_hash_tables()
       keys_id = context_->import_buffer(info, hash_table.get_keys_buffer().buffer());
     }
   }
+
+  indirect_dispatch_buffer_.emplace(
+      device_->get_allocator(), device_->get(),
+      BufferDesc{}
+          .set_size((sizeof(vk::DispatchIndirectCommand) + sizeof(uint32_t)) * settings_.cascades)
+          .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eIndirectBuffer)
+          .set_debug_name("Indirect dispatch buffer"));
+  if (indirect_dispatch_id_) {
+    context_->update_buffer(indirect_dispatch_id_,
+                            {.size = indirect_dispatch_buffer_->size(), .state = fwrk::PhysicalState::Undefined},
+                            indirect_dispatch_buffer_->buffer());
+  } else {
+    indirect_dispatch_id_ =
+        context_->import_buffer({.size = indirect_dispatch_buffer_->size(), .state = fwrk::PhysicalState::Undefined},
+                                indirect_dispatch_buffer_->buffer());
+  }
 }
 
 void Cascades::create_settings_buffer()
@@ -79,6 +95,21 @@ uint64_t Cascades::get_settings_buffer() const { return settings_buffer_->device
 
 std::span<const GpuHashTable> Cascades::get_hash_tables() const { return hash_tables_; }
 std::span<const Cascades::BufferIDs> Cascades::get_hash_tables_ids() const { return hash_tables_ids_; }
+
+uint64_t Cascades::get_indirect_dispatch_address(const uint32_t cascade) const
+{
+  if (cascade >= settings_.cascades) return UINT64_MAX;
+  return indirect_dispatch_buffer_->device_address().value() +
+         (sizeof(vk::DispatchIndirectCommand) + sizeof(uint32_t)) * cascade;
+}
+
+std::pair<vk::Buffer, uint64_t> Cascades::get_indirect_dispatch(const uint32_t cascade) const
+{
+  if (cascade >= settings_.cascades) return {};
+  return {indirect_dispatch_buffer_->buffer(), (sizeof(vk::DispatchIndirectCommand) + sizeof(uint32_t)) * cascade};
+}
+
+fwrk::ResourceID Cascades::get_indirect_dispatch_id() const { return indirect_dispatch_id_; }
 
 void Cascades::update_settings(const Renderer3DConfig& config)
 {

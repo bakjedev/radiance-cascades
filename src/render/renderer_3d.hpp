@@ -225,9 +225,6 @@ private:
 
   std::optional<Cascades> cascades_;
 
-  std::optional<Buffer> probe_indirect_dispatch_buffer_;
-  fwrk::ResourceID probe_indirect_dispatch_buffer_id_;
-
   std::optional<Buffer> vertex_buffer_;
   std::optional<Buffer> index_buffer_;
   std::optional<Buffer> primitive_buffer_;
@@ -267,8 +264,9 @@ private:
 
   vk::UniqueShaderModule probes_shader_module_;
   vk::UniquePipeline init_c0_pipeline_;
+  vk::UniquePipeline init_cascades_pipeline_;
+  vk::UniquePipeline indirect_dispatch_pipeline_;
   vk::UniquePipeline probes_debug_pipeline_;
-  vk::UniquePipeline probes_indirect_dispatch_pipeline_;
 
   vk::UniqueShaderModule composite_shader_module_;
   vk::UniquePipeline composite_pipeline_;
@@ -325,6 +323,7 @@ private:
   void shadow_pass(vk::CommandBuffer cmd) const;
   void cascaded_shadow_pass(vk::CommandBuffer cmd) const;
   void init_c0_pass(vk::CommandBuffer cmd);
+  void init_cascades_pass(vk::CommandBuffer cmd);
   void probes_debug_pass(vk::CommandBuffer cmd);
   void composite_pass(vk::CommandBuffer cmd) const;
   void blit_pass(vk::CommandBuffer cmd) const;

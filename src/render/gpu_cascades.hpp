@@ -28,6 +28,10 @@ public:
   [[nodiscard]] std::span<const GpuHashTable> get_hash_tables() const;
   [[nodiscard]] std::span<const BufferIDs> get_hash_tables_ids() const;
 
+  [[nodiscard]] uint64_t get_indirect_dispatch_address(uint32_t cascade) const;
+  [[nodiscard]] std::pair<vk::Buffer, uint64_t> get_indirect_dispatch(uint32_t cascade) const;
+  [[nodiscard]] fwrk::ResourceID get_indirect_dispatch_id() const;
+
 private:
   void update_settings(const Renderer3DConfig& config);
   void create_settings_buffer();
@@ -39,6 +43,9 @@ private:
 
   std::vector<GpuHashTable> hash_tables_;
   std::vector<BufferIDs> hash_tables_ids_;
+
+  std::optional<Buffer> indirect_dispatch_buffer_;
+  fwrk::ResourceID indirect_dispatch_id_;
 
   struct Settings {
     uint32_t cascades;

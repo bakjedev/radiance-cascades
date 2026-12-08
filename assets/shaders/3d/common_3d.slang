@@ -45,3 +45,8 @@ public float3 id_to_color(uint id) {
     float h = (id * 2654435769u) * (1.0 / (float(uint32_t::maxValue) + 1.0));
     return saturate(abs(frac(h + float3(0, 2, 1) / 3.0) * 6.0 - 3.0) - 1.0) * 0.8 + 0.15;
 }
+
+public float3 pair_to_color(uint a, uint b) {
+    uint h = (a * 2654435761u) ^ (b * 2246822519u);
+    return id_to_color(h);
+}

@@ -224,7 +224,7 @@ void UserInterface::performance_panel(const fwrk::Graph::FrameTimings& timings)
       }
 
       uint32_t latest = (perf_head_ + PerfHistory - 1) % PerfHistory;
-      const std::string label = std::format("{:10} {:6.2f} ms###{}", name, pass_times[latest], name);
+      const std::string label = std::format("{:20} {:6.2f} ms###{}", name, pass_times[latest], name);
 
       const ImPlotSpec spec{ImPlotProp_FillColor, IMPLOT_AUTO_COL, ImPlotProp_FillAlpha, 0.85f};
       ImPlot::PlotShaded(label.c_str(), xs.data(), ys1.data(), ys2.data(), PerfHistory, spec);

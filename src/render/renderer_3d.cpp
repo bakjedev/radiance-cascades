@@ -40,6 +40,14 @@ namespace {
     uint32_t height;
   };
 
+  struct InitCascadesPushConstant {
+    GpuHashTable::Handle lower_table;
+    GpuHashTable::Handle higher_table;
+    uint64_t command;
+    uint64_t settings;
+    uint32_t cascade;
+  };
+
   struct DebugRenderer {
     uint64_t line_vertices;
     uint64_t line_counter;
@@ -52,8 +60,7 @@ namespace {
     DebugRenderer debug;
     uint64_t frame_data;
     uint64_t settings;
-    uint32_t width;
-    uint32_t height;
+    uint32_t cascade;
   };
 
   struct CompositePushConstant {
@@ -374,22 +381,34 @@ void Renderer3D::compile()
       .set_execute([this](vk::CommandBuffer cmd) { shadow_pass(cmd); });
 
   {
-    auto& pass_builder = graph.add_compute_pass("Initialize C0")
-                             .set_image_read({.resource = {.id = depth_id_}})
-                             .set_execute([this](vk::CommandBuffer cmd) { init_c0_pass(cmd); });
+    const auto ids = cascades_->get_hash_tables_ids();
+    graph.add_compute_pass("Initialize C0")
+        .set_image_read({.resource = {.id = depth_id_}})
+        .set_storage_buffer_write({.resource = {.id = cascades_->get_indirect_dispatch_id()}})
+        .set_buffer_transfer_dst({.resource = {.id = ids[0].entries}})
+        .set_buffer_transfer_dst({.resource = {.id = ids[0].counter}})
+        .set_buffer_transfer_dst({.resource = {.id = ids[0].keys}})
+        .set_execute([this](vk::CommandBuffer cmd) { init_c0_pass(cmd); });
+  }
 
-    for (const auto& ids: cascades_->get_hash_tables_ids()) {
-      pass_builder.set_buffer_transfer_dst({.resource = {.id = ids.entries}});
-      pass_builder.set_buffer_transfer_dst({.resource = {.id = ids.counter}});
-      pass_builder.set_buffer_transfer_dst({.resource = {.id = ids.keys}});
+  {
+    auto& pass_builder = graph.add_compute_pass("Initialize Cascades")
+                             .set_indirect_buffer_input({.resource = {.id = cascades_->get_indirect_dispatch_id()}})
+                             .set_execute([this](vk::CommandBuffer cmd) { init_cascades_pass(cmd); });
+
+    const auto ids = cascades_->get_hash_tables_ids();
+    for (uint32_t i = 1; i < ids.size(); i++) {
+      pass_builder.set_buffer_transfer_dst({.resource = {.id = ids[i].entries}});
+      pass_builder.set_buffer_transfer_dst({.resource = {.id = ids[i].counter}});
+      pass_builder.set_buffer_transfer_dst({.resource = {.id = ids[i].keys}});
     }
   }
 
   if (config_.debug.show_probes) {
     auto& pass_builder = graph.add_compute_pass("Create probe debug")
+                             .set_indirect_buffer_input({.resource = {.id = cascades_->get_indirect_dispatch_id()}})
                              .set_storage_buffer_write({.resource = {.id = line_vertex_buffer_id_}})
                              .set_storage_buffer_write({.resource = {.id = line_counter_buffer_id_}})
-                             .set_storage_buffer_write({.resource = {.id = probe_indirect_dispatch_buffer_id_}})
                              .set_execute([this](vk::CommandBuffer cmd) { probes_debug_pass(cmd); });
 
     for (const auto& ids: cascades_->get_hash_tables_ids()) {
@@ -423,8 +442,7 @@ void Renderer3D::compile()
         .set_storage_buffer_write(
             {.resource = {.id = line_draw_cmd_buffer_id_},
              .stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT}) // transitioned to indirect inside pass
-        .set_vertex_buffer_input(
-            {.resource = {.id = line_vertex_buffer_id_}, .stages = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT})
+        .set_vertex_buffer_input({.resource = {.id = line_vertex_buffer_id_}})
         .set_color_attachment(
             {.resource = {.id = swapchain_proxy_}, .load_op = fwrk::LoadOp::Load, .store_op = fwrk::StoreOp::Store})
         .set_should_render(false) // can't call dispatch while rendering so doing it manually
@@ -568,38 +586,30 @@ void Renderer3D::cascaded_shadow_pass(vk::CommandBuffer cmd) const
 
 void Renderer3D::init_c0_pass(vk::CommandBuffer cmd)
 {
-  const auto tables = cascades_->get_hash_tables();
-  const auto ids = cascades_->get_hash_tables_ids();
+  const auto& table = cascades_->get_hash_tables()[0];
+  const auto& ids = cascades_->get_hash_tables_ids()[0];
 
-  tables[0].clear(cmd);
+  table.clear(cmd);
 
-  const auto entries_barrier = vk::BufferMemoryBarrier2{}
-                                   .setSrcStageMask(vk::PipelineStageFlagBits2::eTransfer)
-                                   .setSrcAccessMask(vk::AccessFlagBits2::eTransferWrite)
-                                   .setDstStageMask(vk::PipelineStageFlagBits2::eComputeShader)
-                                   .setDstAccessMask(vk::AccessFlagBits2::eShaderStorageWrite)
-                                   .setSrcQueueFamilyIndex(vk::QueueFamilyIgnored)
-                                   .setDstQueueFamilyIndex(vk::QueueFamilyIgnored)
-                                   .setSize(vk::WholeSize)
-                                   .setOffset(0)
-                                   .setBuffer(tables[0].get_entry_buffer().buffer());
-  auto counter_barrier = entries_barrier;
-  counter_barrier.setBuffer(tables[0].get_counter_buffer().buffer());
-  auto keys_barrier = entries_barrier;
-  keys_barrier.setBuffer(tables[0].get_keys_buffer().buffer());
-  std::array barriers{entries_barrier, counter_barrier, keys_barrier};
-  cmd.pipelineBarrier2(vk::DependencyInfo{}.setBufferMemoryBarriers(barriers));
+  constexpr auto transfer_barrier = vk::MemoryBarrier2{
+      vk::PipelineStageFlagBits2::eTransfer,
+      vk::AccessFlagBits2::eTransferWrite,
+      vk::PipelineStageFlagBits2::eComputeShader,
+      vk::AccessFlagBits2::eShaderStorageWrite,
+  };
+  cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(transfer_barrier));
   context_.update_resource_tracked_state(
-      ids[0].entries, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+      ids.entries, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
   context_.update_resource_tracked_state(
-      ids[0].counter, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+      ids.counter, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
   context_.update_resource_tracked_state(
-      ids[0].keys, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+      ids.keys, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
 
   cmd.bindPipeline(vk::PipelineBindPoint::eCompute, init_c0_pipeline_.get());
 
+  const auto handle = table.create_handle();
   const InitC0PushConstant push_constant{
-      .table = tables[0].create_handle(),
+      .table = handle,
       .frame_data =
           frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
       .settings = cascades_->get_settings_buffer(),
@@ -614,43 +624,124 @@ void Renderer3D::init_c0_pass(vk::CommandBuffer cmd)
   const uint32_t gx = (info_.window_size.first + 7) / 8;
   const uint32_t gy = (info_.window_size.second + 7) / 8;
   cmd.dispatch(gx, gy, 1);
-}
 
-void Renderer3D::probes_debug_pass(vk::CommandBuffer cmd)
-{
-  const auto tables = cascades_->get_hash_tables();
+  constexpr auto indirect_barrier = vk::MemoryBarrier2{
+      vk::PipelineStageFlagBits2::eComputeShader,
+      vk::AccessFlagBits2::eShaderStorageWrite,
+      vk::PipelineStageFlagBits2::eComputeShader,
+      vk::AccessFlagBits2::eShaderStorageRead,
+  };
+  cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(indirect_barrier));
+  context_.update_resource_tracked_state(cascades_->get_indirect_dispatch_id(),
+                                         {VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
 
-  cmd.bindPipeline(vk::PipelineBindPoint::eCompute, probes_indirect_dispatch_pipeline_.get());
+  cmd.bindPipeline(vk::PipelineBindPoint::eCompute, indirect_dispatch_pipeline_.get());
 
-  const auto table = tables[0].create_handle();
   const IndirectDispatchPushConstant dispatch_push_constant{
-      .table = table,
-      .command = probe_indirect_dispatch_buffer_->device_address().value(),
+      .table = handle,
+      .command = cascades_->get_indirect_dispatch_address(0),
   };
 
   cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(IndirectDispatchPushConstant),
                     &dispatch_push_constant);
 
   cmd.dispatch(1, 1, 1);
+}
 
-  const auto barrier = vk::BufferMemoryBarrier2{}
-                           .setSrcStageMask(vk::PipelineStageFlagBits2::eComputeShader)
-                           .setSrcAccessMask(vk::AccessFlagBits2::eShaderStorageWrite)
-                           .setDstStageMask(vk::PipelineStageFlagBits2::eDrawIndirect)
-                           .setDstAccessMask(vk::AccessFlagBits2::eIndirectCommandRead)
-                           .setSrcQueueFamilyIndex(vk::QueueFamilyIgnored)
-                           .setDstQueueFamilyIndex(vk::QueueFamilyIgnored)
-                           .setSize(vk::WholeSize)
-                           .setOffset(0)
-                           .setBuffer(probe_indirect_dispatch_buffer_->buffer());
-  cmd.pipelineBarrier2(vk::DependencyInfo{}.setBufferMemoryBarriers(barrier));
-  context_.update_resource_tracked_state(probe_indirect_dispatch_buffer_id_, {VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
-                                                                              VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT});
+void Renderer3D::init_cascades_pass(vk::CommandBuffer cmd)
+{
+  const auto tables = cascades_->get_hash_tables();
+  const auto ids = cascades_->get_hash_tables_ids();
+
+  for (uint32_t i = 1; i < tables.size(); i++) {
+    tables[i].clear(cmd);
+    context_.update_resource_tracked_state(ids[i].entries,
+                                           {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+    context_.update_resource_tracked_state(ids[i].counter,
+                                           {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+    context_.update_resource_tracked_state(ids[i].keys,
+                                           {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+  }
+  constexpr vk::MemoryBarrier2 transfer_barrier{
+      vk::PipelineStageFlagBits2::eTransfer,
+      vk::AccessFlagBits2::eTransferWrite,
+      vk::PipelineStageFlagBits2::eComputeShader,
+      vk::AccessFlagBits2::eShaderStorageWrite | vk::AccessFlagBits2::eShaderStorageRead,
+  };
+  cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(transfer_barrier));
+
+  InitCascadesPushConstant push_constant{
+      .lower_table = {},
+      .higher_table = {},
+      .command = cascades_->get_indirect_dispatch_address(0),
+      .settings = cascades_->get_settings_buffer(),
+      .cascade = 0,
+  };
+
+  constexpr vk::MemoryBarrier2 indirect_barrier{
+      vk::PipelineStageFlagBits2::eComputeShader,
+      vk::AccessFlagBits2::eShaderStorageWrite | vk::AccessFlagBits2::eShaderStorageRead,
+      vk::PipelineStageFlagBits2::eComputeShader,
+      vk::AccessFlagBits2::eShaderStorageWrite | vk::AccessFlagBits2::eShaderStorageRead,
+  };
+
+  constexpr vk::MemoryBarrier2 barrier{
+      vk::PipelineStageFlagBits2::eComputeShader,
+      vk::AccessFlagBits2::eShaderStorageWrite,
+      vk::PipelineStageFlagBits2::eComputeShader | vk::PipelineStageFlagBits2::eDrawIndirect,
+      vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite |
+          vk::AccessFlagBits2::eIndirectCommandRead,
+  };
+
+  for (uint32_t i = 1; i < config_.cascades.cascades; i++) {
+    if (i > 1) cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(barrier));
+
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, init_cascades_pipeline_.get());
+
+    const auto higher_table = tables[i].create_handle();
+    push_constant.lower_table = tables[i - 1].create_handle();
+    push_constant.higher_table = higher_table;
+    push_constant.command = cascades_->get_indirect_dispatch_address(i - 1);
+    push_constant.cascade = i;
+    cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(InitCascadesPushConstant),
+                      &push_constant);
+
+    const auto [buffer, offset] = cascades_->get_indirect_dispatch(i - 1);
+    cmd.dispatchIndirect(buffer, offset);
+
+    cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(indirect_barrier));
+
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, indirect_dispatch_pipeline_.get());
+
+    const IndirectDispatchPushConstant dispatch_push_constant{
+        .table = higher_table,
+        .command = cascades_->get_indirect_dispatch_address(i),
+    };
+
+    cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(IndirectDispatchPushConstant),
+                      &dispatch_push_constant);
+
+    cmd.dispatch(1, 1, 1);
+  }
+
+  context_.update_resource_tracked_state(
+      cascades_->get_indirect_dispatch_id(),
+      {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+           VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
+       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT});
+}
+
+void Renderer3D::probes_debug_pass(vk::CommandBuffer cmd)
+{
+  const auto tables = cascades_->get_hash_tables();
 
   cmd.bindPipeline(vk::PipelineBindPoint::eCompute, probes_debug_pipeline_.get());
 
-  const ProbesDebugPushConstant debug_push_constant{
-      .table = table,
+  ProbesDebugPushConstant debug_push_constant{
+      .table = {},
       .debug = {.line_vertices = line_vertex_buffer_->device_address().value(),
                 .line_counter = line_counter_buffer_->device_address().value(),
                 .line_draw_cmds = line_draw_cmd_buffer_->device_address().value(),
@@ -658,14 +749,18 @@ void Renderer3D::probes_debug_pass(vk::CommandBuffer cmd)
       .frame_data =
           frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
       .settings = cascades_->get_settings_buffer(),
-      .width = info_.window_size.first,
-      .height = info_.window_size.second,
+      .cascade = 0,
   };
 
-  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(ProbesDebugPushConstant),
-                    &debug_push_constant);
+  for (uint32_t i = 0; i < config_.cascades.cascades; i++) {
+    debug_push_constant.table = tables[i].create_handle();
+    debug_push_constant.cascade = i;
+    cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(ProbesDebugPushConstant),
+                      &debug_push_constant);
 
-  cmd.dispatchIndirect(probe_indirect_dispatch_buffer_->buffer(), 0);
+    const auto [buffer, offset] = cascades_->get_indirect_dispatch(i);
+    cmd.dispatchIndirect(buffer, offset);
+  }
 }
 
 void Renderer3D::shadow_pass(vk::CommandBuffer cmd) const
@@ -1236,16 +1331,6 @@ void Renderer3D::create_buffers()
       fwrk::BufferImportInfo{.size = line_counter_buffer_->size(), .state = fwrk::PhysicalState::Undefined},
       line_counter_buffer_->buffer());
 
-  probe_indirect_dispatch_buffer_.emplace(
-      device_.get_allocator(), device_.get(),
-      BufferDesc{.size = sizeof(vk::DispatchIndirectCommand),
-                 .usage = vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eIndirectBuffer,
-                 .memory_usage = VMA_MEMORY_USAGE_AUTO,
-                 .debug_name = "Debug probes indirect dispatch buffer"});
-  probe_indirect_dispatch_buffer_id_ = context_.import_buffer(
-      fwrk::BufferImportInfo{.size = probe_indirect_dispatch_buffer_->size(), .state = fwrk::PhysicalState::Undefined},
-      probe_indirect_dispatch_buffer_->buffer());
-
   frame_data_base_ = static_cast<vk::DeviceSize>(0);
   cascades_base_ = sizeof(FrameData) * frames_in_flight;
   lights_data_base_ = cascades_base_ + sizeof(CascadedShadows) * frames_in_flight;
@@ -1367,16 +1452,42 @@ void Renderer3D::create_pipelines(const RendererCreateInfo& create_info)
     const auto probes_shader = create_info.load_shader("assets:/shaders/3d/probes.spv");
     probes_shader_module_ = create_shader_module(device_.get(), probes_shader);
     {
-      const ComputePipelineDesc probes_pipeline_desc{
+      const ComputePipelineDesc init_c0_pipeline_desc{
           .module = probes_shader_module_.get(),
           .entry = "init_c0",
           .layout = pipeline_layout_.get(),
       };
 
-      init_c0_pipeline_ = create_compute_pipeline(device_.get(), probes_pipeline_desc);
+      init_c0_pipeline_ = create_compute_pipeline(device_.get(), init_c0_pipeline_desc);
 
       debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(init_c0_pipeline_.get()),
                                       "Initialize C0 Pipeline");
+    }
+
+    {
+      const ComputePipelineDesc init_cascades_pipeline_desc{
+          .module = probes_shader_module_.get(),
+          .entry = "init_cascades",
+          .layout = pipeline_layout_.get(),
+      };
+
+      init_cascades_pipeline_ = create_compute_pipeline(device_.get(), init_cascades_pipeline_desc);
+
+      debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(init_cascades_pipeline_.get()),
+                                      "Initialize Cascades Pipeline");
+    }
+
+    {
+      const ComputePipelineDesc probes_indirect_dispatch_pipeline_desc{
+          .module = probes_shader_module_.get(),
+          .entry = "set_indirect_dispatch",
+          .layout = pipeline_layout_.get(),
+      };
+
+      indirect_dispatch_pipeline_ = create_compute_pipeline(device_.get(), probes_indirect_dispatch_pipeline_desc);
+
+      debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(indirect_dispatch_pipeline_.get()),
+                                      "Indirect dispatch pipeline");
     }
 
     {
@@ -1390,21 +1501,6 @@ void Renderer3D::create_pipelines(const RendererCreateInfo& create_info)
 
       debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(probes_debug_pipeline_.get()),
                                       "Probes Debug Pipeline");
-    }
-
-    {
-      const ComputePipelineDesc probes_indirect_dispatch_pipeline_desc{
-          .module = probes_shader_module_.get(),
-          .entry = "set_indirect_dispatch",
-          .layout = pipeline_layout_.get(),
-      };
-
-      probes_indirect_dispatch_pipeline_ =
-          create_compute_pipeline(device_.get(), probes_indirect_dispatch_pipeline_desc);
-
-      debug_object_names.emplace_back(vk::ObjectType::ePipeline,
-                                      handle_to_uint64_t(probes_indirect_dispatch_pipeline_.get()),
-                                      "Probes indirect dispatch pipeline");
     }
   }
 
