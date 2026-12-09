@@ -32,6 +32,10 @@ public:
   [[nodiscard]] std::pair<vk::Buffer, uint64_t> get_indirect_dispatch(uint32_t cascade) const;
   [[nodiscard]] fwrk::ResourceID get_indirect_dispatch_id() const;
 
+  [[nodiscard]] uint64_t get_num_rays_address(uint32_t cascade) const;
+  [[nodiscard]] std::pair<vk::Buffer, uint64_t> get_num_rays(uint32_t cascade) const;
+  [[nodiscard]] fwrk::ResourceID get_num_rays_id() const;
+
   [[nodiscard]] uint32_t cascades_count() const;
 
 private:
@@ -45,6 +49,10 @@ private:
 
   std::vector<GpuHashTable> hash_tables_;
   std::vector<BufferIDs> hash_tables_ids_;
+
+  std::optional<Buffer> num_rays_buffer_;
+  fwrk::ResourceID num_rays_id_;
+  std::vector<uint64_t> num_rays_bases_;
 
   std::optional<Buffer> indirect_dispatch_buffer_;
   fwrk::ResourceID indirect_dispatch_id_;

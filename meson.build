@@ -58,7 +58,7 @@ sources = files(
 py = import('python').find_installation('python3')
 slangc = find_program('slangc')
 
-slang_args = ['-target', 'spirv', '-matrix-layout-column-major', '-g2', '-O3']
+slang_args = ['-target', 'spirv', '-matrix-layout-column-major', '-g2', '-O3', '-fvk-use-entrypoint-name']
 
 assets = custom_target('assets',
                        output : 'assets.stamp',

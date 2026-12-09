@@ -20,8 +20,9 @@ public:
 
   GpuHashTable(const Device& device, const uint32_t entry_count, const uint32_t load_factor = 2)
   {
-    const uint32_t count =
-        std::bit_ceil(entry_count * load_factor); // load factor to give space for open addressing and round up to nearest power of 2 for mask
+    const uint32_t count = std::bit_ceil(
+        entry_count *
+        load_factor); // load factor to give space for open addressing and round up to nearest power of 2 for mask
 
     entry_buffer_.emplace(
         device.get_allocator(), device.get(),
@@ -60,12 +61,14 @@ public:
   {
     cmd.fillBuffer(entry_buffer_->buffer(), 0, entry_buffer_->size(), 0xFFFFFFFFu);
     cmd.fillBuffer(counter_buffer_->buffer(), 0, counter_buffer_->size(), 0);
-    cmd.fillBuffer(keys_buffer_->buffer(), 0, keys_buffer_->size(), 0);
+    // cmd.fillBuffer(keys_buffer_->buffer(), 0, keys_buffer_->size(), 0);
   }
 
   [[nodiscard]] const Buffer& get_entry_buffer() const { return *entry_buffer_; }
   [[nodiscard]] const Buffer& get_counter_buffer() const { return *counter_buffer_; }
   [[nodiscard]] const Buffer& get_keys_buffer() const { return *keys_buffer_; }
+
+  [[nodiscard]] uint32_t size() const { return capacity_mask_ + 1; }
 
 private:
   std::optional<Buffer> entry_buffer_;

@@ -21,6 +21,11 @@ void Cascades::create_hash_tables()
   hash_tables_.clear();
   hash_tables_.reserve(settings_.cascades);
   hash_tables_ids_.resize(settings_.cascades);
+
+  num_rays_bases_.clear();
+  num_rays_bases_.reserve(settings_.cascades);
+  uint64_t num_rays_size = 0;
+
   for (uint32_t i = 0; i < settings_.cascades; i++) {
     auto& hash_table = hash_tables_.emplace_back(*device_, settings_.base_probes >> i);
     auto& [entries_id, counter_id, keys_id] = hash_tables_ids_[i];
@@ -46,6 +51,24 @@ void Cascades::create_hash_tables()
     } else {
       keys_id = context_->import_buffer(info, hash_table.get_keys_buffer().buffer());
     }
+
+    num_rays_bases_.emplace_back(num_rays_size);
+    num_rays_size += sizeof(uint32_t) * hash_table.size();
+  }
+
+  num_rays_buffer_.emplace(
+      device_->get_allocator(), device_->get(),
+      BufferDesc{}
+          .set_size(num_rays_size)
+          .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst)
+          .set_debug_name("Num Rays Buffer"));
+
+  const auto num_rays_info =
+      fwrk::BufferImportInfo{.size = num_rays_buffer_->size(), .state = fwrk::PhysicalState::Undefined};
+  if (num_rays_id_) {
+    context_->update_buffer(num_rays_id_, num_rays_info, num_rays_buffer_->buffer());
+  } else {
+    num_rays_id_ = context_->import_buffer(num_rays_info, num_rays_buffer_->buffer());
   }
 
   indirect_dispatch_buffer_.emplace(
@@ -110,6 +133,20 @@ std::pair<vk::Buffer, uint64_t> Cascades::get_indirect_dispatch(const uint32_t c
 }
 
 fwrk::ResourceID Cascades::get_indirect_dispatch_id() const { return indirect_dispatch_id_; }
+
+uint64_t Cascades::get_num_rays_address(const uint32_t cascade) const
+{
+  if (cascade >= settings_.cascades) return UINT64_MAX;
+  return num_rays_buffer_->device_address().value() + num_rays_bases_[cascade];
+}
+
+std::pair<vk::Buffer, uint64_t> Cascades::get_num_rays(const uint32_t cascade) const
+{
+  if (cascade >= settings_.cascades) return {};
+  return {num_rays_buffer_->buffer(), num_rays_bases_[cascade]};
+}
+
+fwrk::ResourceID Cascades::get_num_rays_id() const { return num_rays_id_; }
 
 uint32_t Cascades::cascades_count() const { return settings_.cascades; }
 
