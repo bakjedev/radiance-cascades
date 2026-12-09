@@ -33,8 +33,13 @@ public:
   [[nodiscard]] fwrk::ResourceID get_indirect_dispatch_id() const;
 
   [[nodiscard]] uint64_t get_num_rays_address(uint32_t cascade) const;
-  [[nodiscard]] std::pair<vk::Buffer, uint64_t> get_num_rays(uint32_t cascade) const;
+  [[nodiscard]] vk::Buffer get_num_rays_buffer() const;
   [[nodiscard]] fwrk::ResourceID get_num_rays_id() const;
+
+  [[nodiscard]] uint64_t get_global_ray_offset_address() const;
+  [[nodiscard]] uint64_t get_ray_offsets_address(uint32_t cascade) const;
+  [[nodiscard]] vk::Buffer get_ray_offsets_buffer() const;
+  [[nodiscard]] fwrk::ResourceID get_ray_offsets_id() const;
 
   [[nodiscard]] uint32_t cascades_count() const;
 
@@ -53,6 +58,10 @@ private:
   std::optional<Buffer> num_rays_buffer_;
   fwrk::ResourceID num_rays_id_;
   std::vector<uint64_t> num_rays_bases_;
+
+  std::optional<Buffer> ray_offsets_buffer_;
+  fwrk::ResourceID ray_offsets_id_;
+  std::vector<uint64_t> ray_offsets_bases_;
 
   std::optional<Buffer> indirect_dispatch_buffer_;
   fwrk::ResourceID indirect_dispatch_id_;

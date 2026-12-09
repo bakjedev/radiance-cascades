@@ -273,6 +273,8 @@ private:
   vk::UniqueShaderModule rays_shader_module_;
   vk::UniquePipeline count_c0_rays_pipeline_;
   vk::UniquePipeline count_rays_pipeline_;
+  vk::UniquePipeline ray_offsets_top_pipeline_;
+  vk::UniquePipeline ray_offsets_pipeline_;
 
   vk::UniqueShaderModule composite_shader_module_;
   vk::UniquePipeline composite_pipeline_;
@@ -334,6 +336,7 @@ private:
   void init_c0_pass(vk::CommandBuffer cmd);
   void init_cascades_pass(vk::CommandBuffer cmd);
   void count_rays_pass(vk::CommandBuffer cmd);
+  void ray_offsets_pass(vk::CommandBuffer cmd);
   void probes_debug_pass(vk::CommandBuffer cmd);
   void composite_pass(vk::CommandBuffer cmd) const;
   void probe_shading_pass(vk::CommandBuffer cmd) const;
@@ -377,6 +380,8 @@ private:
   static std::array<glm::vec4, 6> extract_frustum_planes(const glm::mat4& matrix);
 
   static float derive_light_range(float intensity, float exposure, float epsilon);
+
+  static void transfer_barrier(vk::CommandBuffer cmd);
 };
 
 static_assert(RendererInterface<Renderer3D>);

@@ -26,6 +26,10 @@ void Cascades::create_hash_tables()
   num_rays_bases_.reserve(settings_.cascades);
   uint64_t num_rays_size = 0;
 
+  ray_offsets_bases_.clear();
+  ray_offsets_bases_.reserve(settings_.cascades);
+  uint64_t ray_offsets_size = sizeof(uint32_t);
+
   for (uint32_t i = 0; i < settings_.cascades; i++) {
     auto& hash_table = hash_tables_.emplace_back(*device_, settings_.base_probes >> i);
     auto& [entries_id, counter_id, keys_id] = hash_tables_ids_[i];
@@ -54,6 +58,9 @@ void Cascades::create_hash_tables()
 
     num_rays_bases_.emplace_back(num_rays_size);
     num_rays_size += sizeof(uint32_t) * hash_table.size();
+
+    ray_offsets_bases_.emplace_back(ray_offsets_size);
+    ray_offsets_size += sizeof(uint32_t) * hash_table.size();
   }
 
   num_rays_buffer_.emplace(
@@ -63,12 +70,24 @@ void Cascades::create_hash_tables()
           .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst)
           .set_debug_name("Num Rays Buffer"));
 
-  const auto num_rays_info =
-      fwrk::BufferImportInfo{.size = num_rays_buffer_->size(), .state = fwrk::PhysicalState::Undefined};
+  auto buffer_info = fwrk::BufferImportInfo{.size = num_rays_buffer_->size(), .state = fwrk::PhysicalState::Undefined};
   if (num_rays_id_) {
-    context_->update_buffer(num_rays_id_, num_rays_info, num_rays_buffer_->buffer());
+    context_->update_buffer(num_rays_id_, buffer_info, num_rays_buffer_->buffer());
   } else {
-    num_rays_id_ = context_->import_buffer(num_rays_info, num_rays_buffer_->buffer());
+    num_rays_id_ = context_->import_buffer(buffer_info, num_rays_buffer_->buffer());
+  }
+
+  ray_offsets_buffer_.emplace(
+      device_->get_allocator(), device_->get(),
+      BufferDesc{}
+          .set_size(ray_offsets_size)
+          .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst)
+          .set_debug_name("Ray Offsets Buffer"));
+  buffer_info.size = ray_offsets_buffer_->size();
+  if (ray_offsets_id_) {
+    context_->update_buffer(ray_offsets_id_, buffer_info, ray_offsets_buffer_->buffer());
+  } else {
+    ray_offsets_id_ = context_->import_buffer(buffer_info, ray_offsets_buffer_->buffer());
   }
 
   indirect_dispatch_buffer_.emplace(
@@ -140,13 +159,21 @@ uint64_t Cascades::get_num_rays_address(const uint32_t cascade) const
   return num_rays_buffer_->device_address().value() + num_rays_bases_[cascade];
 }
 
-std::pair<vk::Buffer, uint64_t> Cascades::get_num_rays(const uint32_t cascade) const
-{
-  if (cascade >= settings_.cascades) return {};
-  return {num_rays_buffer_->buffer(), num_rays_bases_[cascade]};
-}
+vk::Buffer Cascades::get_num_rays_buffer() const { return num_rays_buffer_->buffer(); }
 
 fwrk::ResourceID Cascades::get_num_rays_id() const { return num_rays_id_; }
+
+uint64_t Cascades::get_global_ray_offset_address() const { return ray_offsets_buffer_->device_address().value(); }
+
+uint64_t Cascades::get_ray_offsets_address(const uint32_t cascade) const
+{
+  if (cascade >= settings_.cascades) return UINT64_MAX;
+  return ray_offsets_buffer_->device_address().value() + ray_offsets_bases_[cascade];
+}
+
+vk::Buffer Cascades::get_ray_offsets_buffer() const { return ray_offsets_buffer_->buffer(); }
+
+fwrk::ResourceID Cascades::get_ray_offsets_id() const { return ray_offsets_id_; }
 
 uint32_t Cascades::cascades_count() const { return settings_.cascades; }
 

@@ -54,6 +54,23 @@ namespace {
     uint64_t command;
   };
 
+  struct OffsetsTopPushConstant {
+    uint64_t command;
+    uint64_t num_rays;
+    uint64_t global_offset;
+    uint64_t offsets;
+  };
+
+  struct OffsetsPushConstant {
+    GpuHashTable::Handle lower_table;
+    GpuHashTable::Handle higher_table;
+    uint64_t command;
+    uint64_t lower_num_rays;
+    uint64_t global_offset;
+    uint64_t higher_offsets;
+    uint64_t lower_offsets;
+  };
+
   struct DebugRenderer {
     uint64_t line_vertices;
     uint64_t line_counter;
@@ -441,6 +458,20 @@ void Renderer3D::compile()
     }
   }
 
+  {
+    auto& pass_builder = graph.add_compute_pass("Ray offsets")
+                             .set_indirect_buffer_input({.resource = {.id = cascades_->get_indirect_dispatch_id()}})
+                             .set_storage_buffer_read({.resource = {.id = cascades_->get_num_rays_id()}})
+                             .set_buffer_transfer_dst({.resource = {.id = cascades_->get_ray_offsets_id()}})
+                             .set_execute([this](vk::CommandBuffer cmd) { ray_offsets_pass(cmd); });
+
+    for (const auto& ids: cascades_->get_hash_tables_ids()) {
+      pass_builder.set_storage_buffer_read({.resource = {.id = ids.entries}});
+      pass_builder.set_storage_buffer_read({.resource = {.id = ids.keys}});
+      pass_builder.set_storage_buffer_read({.resource = {.id = ids.counter}});
+    }
+  }
+
   if (config_.debug.show_probes) {
     auto& pass_builder = graph.add_compute_pass("Create probe debug")
                              .set_indirect_buffer_input({.resource = {.id = cascades_->get_indirect_dispatch_id()}})
@@ -636,13 +667,7 @@ void Renderer3D::init_c0_pass(vk::CommandBuffer cmd)
 
   table.clear(cmd);
 
-  constexpr auto transfer_barrier = vk::MemoryBarrier2{
-      vk::PipelineStageFlagBits2::eTransfer,
-      vk::AccessFlagBits2::eTransferWrite,
-      vk::PipelineStageFlagBits2::eComputeShader,
-      vk::AccessFlagBits2::eShaderStorageWrite,
-  };
-  cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(transfer_barrier));
+  transfer_barrier(cmd);
   context_.update_resource_tracked_state(
       ids.entries, {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
   context_.update_resource_tracked_state(
@@ -710,13 +735,8 @@ void Renderer3D::init_cascades_pass(vk::CommandBuffer cmd)
                                            {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
   }
-  constexpr vk::MemoryBarrier2 transfer_barrier{
-      vk::PipelineStageFlagBits2::eTransfer,
-      vk::AccessFlagBits2::eTransferWrite,
-      vk::PipelineStageFlagBits2::eComputeShader,
-      vk::AccessFlagBits2::eShaderStorageWrite | vk::AccessFlagBits2::eShaderStorageRead,
-  };
-  cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(transfer_barrier));
+
+  transfer_barrier(cmd);
 
   InitCascadesPushConstant push_constant{
       .lower_table = {},
@@ -780,18 +800,9 @@ void Renderer3D::count_rays_pass(vk::CommandBuffer cmd)
 {
   const auto tables = cascades_->get_hash_tables();
 
-  for (uint32_t i = 0; i < tables.size(); i++) {
-    const auto [num_rays_buffer, num_rays_offset] = cascades_->get_num_rays(i);
-    cmd.fillBuffer(num_rays_buffer, num_rays_offset, tables[i].size(), 0);
-  }
+  cmd.fillBuffer(cascades_->get_num_rays_buffer(), 0, vk::WholeSize, 0);
 
-  constexpr vk::MemoryBarrier2 transfer_barrier{
-      vk::PipelineStageFlagBits2::eTransfer,
-      vk::AccessFlagBits2::eTransferWrite,
-      vk::PipelineStageFlagBits2::eComputeShader,
-      vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
-  };
-  cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(transfer_barrier));
+  transfer_barrier(cmd);
 
   cmd.bindPipeline(vk::PipelineBindPoint::eCompute, count_c0_rays_pipeline_.get());
 
@@ -842,6 +853,67 @@ void Renderer3D::count_rays_pass(vk::CommandBuffer cmd)
   }
 
   context_.update_resource_tracked_state(cascades_->get_num_rays_id(),
+                                         {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+}
+
+void Renderer3D::ray_offsets_pass(vk::CommandBuffer cmd)
+{
+  cmd.fillBuffer(cascades_->get_ray_offsets_buffer(), 0, vk::WholeSize, 0);
+
+  transfer_barrier(cmd);
+
+  cmd.bindPipeline(vk::PipelineBindPoint::eCompute, ray_offsets_top_pipeline_.get());
+
+  const auto top_index = cascades_->cascades_count() - 1;
+
+  {
+    const OffsetsTopPushConstant push_constant{
+        .command = cascades_->get_indirect_dispatch_address(top_index),
+        .num_rays = cascades_->get_num_rays_address(top_index),
+        .global_offset = cascades_->get_global_ray_offset_address(),
+        .offsets = cascades_->get_ray_offsets_address(top_index),
+    };
+    cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(OffsetsTopPushConstant),
+                      &push_constant);
+  }
+
+  {
+    const auto [buffer, offset] = cascades_->get_indirect_dispatch(top_index);
+    cmd.dispatchIndirect(buffer, offset);
+  }
+
+  cmd.bindPipeline(vk::PipelineBindPoint::eCompute, ray_offsets_pipeline_.get());
+
+  constexpr vk::MemoryBarrier2 barrier{
+      vk::PipelineStageFlagBits2::eComputeShader,
+      vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+      vk::PipelineStageFlagBits2::eComputeShader,
+      vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+  };
+
+  OffsetsPushConstant push_constant{};
+  push_constant.global_offset = cascades_->get_global_ray_offset_address();
+
+  const auto tables = cascades_->get_hash_tables();
+
+  for (uint32_t i = cascades_->cascades_count() - 1; i-- > 0;) {
+    cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(barrier));
+
+    push_constant.lower_table = tables[i].create_handle();
+    push_constant.higher_table = tables[i + 1].create_handle();
+    push_constant.command = cascades_->get_indirect_dispatch_address(i + 1);
+    push_constant.lower_num_rays = cascades_->get_num_rays_address(i);
+    push_constant.higher_offsets = cascades_->get_ray_offsets_address(i + 1);
+    push_constant.lower_offsets = cascades_->get_ray_offsets_address(i);
+    cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(OffsetsPushConstant),
+                      &push_constant);
+
+    const auto [buffer, offset] = cascades_->get_indirect_dispatch(i + 1);
+    cmd.dispatchIndirect(buffer, offset);
+  }
+
+  context_.update_resource_tracked_state(cascades_->get_ray_offsets_id(),
                                          {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                                           VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
 }
@@ -1665,6 +1737,32 @@ void Renderer3D::create_pipelines(const RendererCreateInfo& create_info)
       debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(count_rays_pipeline_.get()),
                                       "Count Rays Pipeline");
     }
+
+    {
+      const ComputePipelineDesc ray_offsets_top_pipeline_desc{
+          .module = rays_shader_module_.get(),
+          .entry = "offsets_top",
+          .layout = pipeline_layout_.get(),
+      };
+
+      ray_offsets_top_pipeline_ = create_compute_pipeline(device_.get(), ray_offsets_top_pipeline_desc);
+
+      debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(ray_offsets_top_pipeline_.get()),
+                                      "Ray Offsets N-1 Pipeline");
+    }
+
+    {
+      const ComputePipelineDesc ray_offsets_pipeline_desc{
+          .module = rays_shader_module_.get(),
+          .entry = "offsets",
+          .layout = pipeline_layout_.get(),
+      };
+
+      ray_offsets_pipeline_ = create_compute_pipeline(device_.get(), ray_offsets_pipeline_desc);
+
+      debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(ray_offsets_pipeline_.get()),
+                                      "Ray Offsets N-2..0 Pipeline");
+    }
   }
 
   {
@@ -2075,4 +2173,15 @@ float Renderer3D::derive_light_range(const float intensity, const float exposure
   if (intensity <= 0.0f) return 0.0f;
   const float eps = epsilon / exposure;
   return std::sqrt(intensity / eps) * 1.5f;
+}
+
+void Renderer3D::transfer_barrier(vk::CommandBuffer cmd)
+{
+  constexpr vk::MemoryBarrier2 transfer_barrier{
+      vk::PipelineStageFlagBits2::eTransfer,
+      vk::AccessFlagBits2::eTransferWrite,
+      vk::PipelineStageFlagBits2::eComputeShader,
+      vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+  };
+  cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(transfer_barrier));
 }

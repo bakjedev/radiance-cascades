@@ -70,3 +70,53 @@ void count_rays(uint3 dispatchThreadID : SV_DispatchThreadID, uniform CountRaysP
 
     pc.higher_num_rays[higher_index].add(pc.lower_num_rays[lower_index]);
 }
+
+struct OffsetsTopPushConstant {
+    DispatchCommand* command;
+    uint* num_rays;
+    Atomic<uint>* global_offset;
+    uint* offsets;
+}
+
+[shader("compute")]
+[numthreads(PROBE_GROUP)]
+void offsets_top(uint3 dispatchThreadID : SV_DispatchThreadID, uniform OffsetsTopPushConstant pc) {
+    uint index = dispatchThreadID.x;
+    if (index >= pc.command.count) return;
+
+    pc.offsets[index] = pc.global_offset.add(pc.num_rays[index]);
+}
+
+struct OffsetsPushConstant {
+    HashTable lower_table;
+    HashTable higher_table;
+    DispatchCommand* command;
+    uint* lower_num_rays;
+    uint* global_offset;
+    uint* higher_offsets;
+    uint* lower_offsets;
+}
+
+[shader("compute")]
+[numthreads(PROBE_GROUP)]
+void offsets(uint3 dispatchThreadID : SV_DispatchThreadID, uniform OffsetsPushConstant pc) {
+    uint higher_index = dispatchThreadID.x;
+    if (higher_index >= pc.command.count) return;
+
+    Key higher_key = pc.higher_table.get_key(higher_index);
+    if (higher_key == Key::maxValue) return;
+    int4 higher_probe = decode_probe(higher_key);
+
+    uint local_offset = pc.higher_offsets[higher_index];
+
+    int3 base = higher_probe.xyz << 1;
+    for (uint i = 0; i < 8; i++) {
+        int3 corner = int3(i & 1, (i >> 1) & 1, i >> 2);
+        int3 cell = base + corner;
+        Key lower_key = encode_probe(cell, higher_probe.w);
+        uint lower_index = pc.lower_table.get(lower_key);
+        if (lower_index == uint32_t::maxValue) continue;
+        pc.lower_offsets[lower_index] = local_offset;
+        local_offset += pc.lower_num_rays[lower_index];
+    }
+}
