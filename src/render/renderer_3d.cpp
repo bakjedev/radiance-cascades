@@ -80,6 +80,15 @@ namespace {
     uint32_t depth_id;
   };
 
+  struct ProbeShadingPushConstant {
+    uint64_t frame_data;
+    uint64_t settings;
+    uint32_t composite_id;
+    uint32_t normal_id;
+    uint32_t depth_id;
+    uint32_t cascade;
+  };
+
   struct BlitPushConstant {
     uint32_t composite_id;
     bool aces;
@@ -417,17 +426,25 @@ void Renderer3D::compile()
     }
   }
 
-  graph.add_compute_pass("Composite")
-      .set_image_read({.resource = {.id = albedo_id_}})
-      .set_image_read({.resource = {.id = normal_id_}})
-      .set_image_read({.resource = {.id = pbr_id_}})
-      .set_image_read({.resource = {.id = emissive_id_}})
-      .set_image_read({.resource = {.id = depth_id_}})
-      .set_image_read({.resource = {.id = cascaded_shadow_id_}})
-      .set_image_read({.resource = {.id = point_shadow_id_}})
-      .set_image_read({.resource = {.id = spot_shadow_id_}})
-      .set_storage_image_write({.resource = {.id = composite_id_}})
-      .set_execute([this](vk::CommandBuffer cmd) { composite_pass(cmd); });
+  if (config_.debug.shade_probes) {
+    graph.add_compute_pass("Probes shading")
+        .set_image_read({.resource = {.id = normal_id_}})
+        .set_image_read({.resource = {.id = depth_id_}})
+        .set_storage_image_write({.resource = {.id = composite_id_}})
+        .set_execute([this](vk::CommandBuffer cmd) { probe_shading_pass(cmd); });
+  } else {
+    graph.add_compute_pass("Composite")
+        .set_image_read({.resource = {.id = albedo_id_}})
+        .set_image_read({.resource = {.id = normal_id_}})
+        .set_image_read({.resource = {.id = pbr_id_}})
+        .set_image_read({.resource = {.id = emissive_id_}})
+        .set_image_read({.resource = {.id = depth_id_}})
+        .set_image_read({.resource = {.id = cascaded_shadow_id_}})
+        .set_image_read({.resource = {.id = point_shadow_id_}})
+        .set_image_read({.resource = {.id = spot_shadow_id_}})
+        .set_storage_image_write({.resource = {.id = composite_id_}})
+        .set_execute([this](vk::CommandBuffer cmd) { composite_pass(cmd); });
+  }
 
   graph.add_graphics_pass("Blit")
       .set_image_read({.resource = {.id = composite_id_}})
@@ -852,6 +869,28 @@ void Renderer3D::composite_pass(vk::CommandBuffer cmd) const
   };
 
   cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(CompositePushConstant),
+                    &push_constant);
+
+  const uint32_t gx = (info_.window_size.first + 7) / 8;
+  const uint32_t gy = (info_.window_size.second + 7) / 8;
+  cmd.dispatch(gx, gy, 1);
+}
+
+void Renderer3D::probe_shading_pass(vk::CommandBuffer cmd) const
+{
+  cmd.bindPipeline(vk::PipelineBindPoint::eCompute, probe_shading_pipeline_.get());
+
+  const ProbeShadingPushConstant push_constant{
+      .frame_data =
+          frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
+      .settings = cascades_->get_settings_buffer(),
+      .composite_id = CompositeImage,
+      .normal_id = NormalTexture,
+      .depth_id = DepthTexture,
+      .cascade = config_.debug.shade_probes_cascade,
+  };
+
+  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(ProbeShadingPushConstant),
                     &push_constant);
 
   const uint32_t gx = (info_.window_size.first + 7) / 8;
@@ -1515,6 +1554,19 @@ void Renderer3D::create_pipelines(const RendererCreateInfo& create_info)
 
     debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(composite_pipeline_.get()),
                                     "Composite Pipeline");
+  }
+
+  {
+    const auto probe_shading_shader = create_info.load_shader("assets:/shaders/3d/probe_shading.spv");
+    probe_shading_shader_module_ = create_shader_module(device_.get(), probe_shading_shader);
+
+    const ComputePipelineDesc probe_shading_pipeline_desc{.module = probe_shading_shader_module_.get(),
+                                                          .layout = pipeline_layout_.get()};
+
+    probe_shading_pipeline_ = create_compute_pipeline(device_.get(), probe_shading_pipeline_desc);
+
+    debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(probe_shading_pipeline_.get()),
+                                    "Probe Shading Pipeline");
   }
 
   {

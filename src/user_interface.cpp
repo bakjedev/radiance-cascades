@@ -136,6 +136,17 @@ void UserInterface::renderer_3d_panel([[maybe_unused]] Renderer3D& renderer)
   if (ImGui::Checkbox("Show probes", &cfg.debug.show_probes)) {
     renderer.request_recompile();
   }
+  if (ImGui::Checkbox("Shade probes", &cfg.debug.shade_probes)) {
+    renderer.request_recompile();
+  }
+  if (!cfg.debug.shade_probes) ImGui::BeginDisabled();
+  {
+    constexpr uint32_t step = 1;
+    if (ImGui::InputScalar("Shade probes cascade", ImGuiDataType_U32, &cfg.debug.shade_probes_cascade, &step))
+      cfg.debug.shade_probes_cascade = std::clamp(cfg.debug.shade_probes_cascade, 0u, 9u);
+  }
+  if (!cfg.debug.shade_probes) ImGui::EndDisabled();
+
   ImGui::Checkbox("Pause camera position", &cfg.debug.pause_cam_pos);
 
   ImGui::SeparatorText("Radiance Cascades");

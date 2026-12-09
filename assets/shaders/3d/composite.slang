@@ -77,14 +77,6 @@ static const float2 POISSON_DISK[16] = {
     float2( 0.19984126,  0.78641367), float2( 0.14383161, -0.14100790),
 };
 
-float3 oct_decode(float2 f)
-{
-    float3 n = float3(f, 1.0 - abs(f.x) - abs(f.y));
-    float t = saturate(-n.z);
-    n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
-    return normalize(n);
-}
-
 float D_GGX(float NoH, float a) {
     float a2 = a * a;
     float d = (NoH * a2 - NoH) * NoH + 1.0;

@@ -22,6 +22,8 @@ struct Renderer3DConfig {
 
   struct DebugConfig {
     bool show_probes = false;
+    bool shade_probes = false;
+    uint32_t shade_probes_cascade = 0;
     bool pause_cam_pos = false;
   } debug;
 
@@ -271,6 +273,9 @@ private:
   vk::UniqueShaderModule composite_shader_module_;
   vk::UniquePipeline composite_pipeline_;
 
+  vk::UniqueShaderModule probe_shading_shader_module_;
+  vk::UniquePipeline probe_shading_pipeline_;
+
   vk::UniqueShaderModule blit_shader_module_;
   vk::UniquePipeline blit_pipeline_;
 
@@ -326,6 +331,7 @@ private:
   void init_cascades_pass(vk::CommandBuffer cmd);
   void probes_debug_pass(vk::CommandBuffer cmd);
   void composite_pass(vk::CommandBuffer cmd) const;
+  void probe_shading_pass(vk::CommandBuffer cmd) const;
   void blit_pass(vk::CommandBuffer cmd) const;
   void debug_line_pass(vk::CommandBuffer cmd);
 

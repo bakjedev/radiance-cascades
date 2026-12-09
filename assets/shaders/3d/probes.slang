@@ -61,7 +61,7 @@ void init_cascades(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InitCas
     if (lower_key == Key::maxValue) return;
     int4 lower_probe = decode_probe(lower_key);
 
-    Key key = encode_probe(lower_probe.xyz >> pc.cascade, lower_probe.w);
+    Key key = encode_probe(lower_probe.xyz >> 1, lower_probe.w);
     pc.higher_table.insert(key);
 }
 
@@ -84,7 +84,12 @@ void debug_probes(uint3 dispatchThreadID : SV_DispatchThreadID, uniform DebugPus
     int4 probe = decode_probe(key);
     float spacing = calculate_spacing(pc.settings.base_spacing, pc.cascade, probe.w);
     float3 center = cell_center(probe.xyz, spacing);
-    pc.debug.add_box(center, float(pc.cascade + 1) * spacing * 0.1, pair_to_color(probe.w, pc.cascade));
+    pc.debug.add_box(center, 0.1, pair_to_color(probe.w, pc.cascade));
+    if (pc.cascade >= pc.settings.cascades - 1) return;
+    int3 higher = probe.xyz >> 1;
+    float higher_spacing = calculate_spacing(pc.settings.base_spacing, pc.cascade + 1, probe.w);
+    float3 higher_center = cell_center(higher, higher_spacing);
+    pc.debug.add_line(center, higher_center, float3(0.2));
 }
 
 struct DispatchCommand {

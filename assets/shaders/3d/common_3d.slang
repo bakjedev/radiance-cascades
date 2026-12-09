@@ -41,6 +41,14 @@ public struct CascadesSettings {
     public float base_lod_radius;
 }
 
+public float3 oct_decode(float2 f)
+{
+    float3 n = float3(f, 1.0 - abs(f.x) - abs(f.y));
+    float t = saturate(-n.z);
+    n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
+    return normalize(n);
+}
+
 public float3 id_to_color(uint id) {
     float h = (id * 2654435769u) * (1.0 / (float(uint32_t::maxValue) + 1.0));
     return saturate(abs(frac(h + float3(0, 2, 1) / 3.0) * 6.0 - 3.0) - 1.0) * 0.8 + 0.15;
@@ -49,4 +57,31 @@ public float3 id_to_color(uint id) {
 public float3 pair_to_color(uint a, uint b) {
     uint h = (a * 2654435761u) ^ (b * 2246822519u);
     return id_to_color(h);
+}
+
+// https://www.reedbeta.com/blog/hash-functions-for-gpu-rendering/
+public uint pcg_hash(uint input)
+{
+    uint state = input * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+public uint hash_combine(uint seed, uint v)
+{
+    return pcg_hash(seed ^ v);
+}
+
+float3 hsv2rgb(float3 c)
+{
+    float3 p = abs(frac(c.xxx + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+    return c.z * lerp(float3(1, 1, 1), saturate(p - 1.0), c.y);
+}
+
+public float3 hash_to_color(uint h)
+{
+    float hue = float(h & 0xFFFFu) / 65535.0;
+    float sat = 0.65 + 0.30 * float((h >> 16) & 0xFFu) / 255.0;
+    float val = 0.85 + 0.15 * float(h >> 24) / 255.0;
+    return hsv2rgb(float3(hue, sat, val));
 }
