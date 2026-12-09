@@ -44,3 +44,29 @@ void count_c0_rays(uint3 dispatchThreadID : SV_DispatchThreadID, uniform CountC0
 
     pc.num_rays[index].add(1);
 }
+
+struct CountRaysPushConstant {
+    HashTable lower_table;
+    HashTable higher_table;
+    uint* lower_num_rays;
+    Atomic<uint>* higher_num_rays;
+    DispatchCommand* command;
+}
+
+[shader("compute")]
+[numthreads(PROBE_GROUP)]
+void count_rays(uint3 dispatchThreadID : SV_DispatchThreadID, uniform CountRaysPushConstant pc) {
+    uint lower_index = dispatchThreadID.x;
+    if (lower_index >= pc.command.count) return;
+
+    Key lower_key = pc.lower_table.get_key(lower_index);
+    if (lower_key == Key::maxValue) return;
+    int4 lower_probe = decode_probe(lower_key);
+
+    Key key = encode_probe(lower_probe.xyz >> 1, lower_probe.w);
+
+    uint32_t higher_index = pc.higher_table.get(key);
+    if (higher_index == uint32_t::maxValue) return;
+
+    pc.higher_num_rays[higher_index].add(pc.lower_num_rays[lower_index]);
+}

@@ -272,6 +272,7 @@ private:
 
   vk::UniqueShaderModule rays_shader_module_;
   vk::UniquePipeline count_c0_rays_pipeline_;
+  vk::UniquePipeline count_rays_pipeline_;
 
   vk::UniqueShaderModule composite_shader_module_;
   vk::UniquePipeline composite_pipeline_;

@@ -2,6 +2,13 @@ module common_3d;
 
 public static const float PI = 3.14159265359;
 
+public static const uint PROBE_GROUP = 64;
+
+public struct DispatchCommand {
+    public uint x, y, z;
+    public uint count;
+}
+
 public struct FrameData {
     public float4x4 inv_view_proj;
     public float3 camera_pos;

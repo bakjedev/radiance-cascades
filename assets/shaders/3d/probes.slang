@@ -41,18 +41,15 @@ void init_c0(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InitC0PushCon
     pc.table.insert(key);
 }
 
-static const uint GROUP = 64;
 
 struct InitCascadesPushConstant {
     HashTable lower_table;
     HashTable higher_table;
     DispatchCommand* command;
-    CascadesSettings* settings;
-    uint cascade;
 }
 
 [shader("compute")]
-[numthreads(GROUP)]
+[numthreads(PROBE_GROUP)]
 void init_cascades(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InitCascadesPushConstant pc) {
     uint index = dispatchThreadID.x;
     if (index >= pc.command.count) return;
@@ -74,7 +71,7 @@ struct DebugPushConstant {
 }
 
 [shader("compute")]
-[numthreads(GROUP)]
+[numthreads(PROBE_GROUP)]
 void debug_probes(uint3 dispatchThreadID : SV_DispatchThreadID, uniform DebugPushConstant pc) {
     uint index = dispatchThreadID.x;
     if (index >= pc.table.size()) return;
@@ -92,11 +89,6 @@ void debug_probes(uint3 dispatchThreadID : SV_DispatchThreadID, uniform DebugPus
     pc.debug.add_line(center, higher_center, float3(0.2));
 }
 
-struct DispatchCommand {
-    uint x, y, z;
-    uint count;
-}
-
 struct IndirectDispatchPushConstant {
     HashTable table;
     DispatchCommand* command;
@@ -106,7 +98,7 @@ struct IndirectDispatchPushConstant {
 [numthreads(1)]
 void set_indirect_dispatch(uniform IndirectDispatchPushConstant pc) {
     uint count = pc.table.size();
-    uint groups = (count + GROUP - 1) / GROUP;
+    uint groups = (count + PROBE_GROUP - 1) / PROBE_GROUP;
     pc.command.x = min(groups, 65535u);
     pc.command.y = 1;
     pc.command.z = 1;
