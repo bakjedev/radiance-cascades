@@ -71,6 +71,17 @@ namespace {
     uint64_t lower_offsets;
   };
 
+  struct RayGenPushConstant {
+    GpuHashTable::Handle table;
+    uint64_t frame_data;
+    uint64_t settings;
+    uint64_t offsets;
+    uint32_t depth_id;
+    uint32_t normal_id;
+    uint32_t width;
+    uint32_t height;
+  };
+
   struct DebugRenderer {
     uint64_t line_vertices;
     uint64_t line_counter;
@@ -469,6 +480,18 @@ void Renderer3D::compile()
       pass_builder.set_storage_buffer_read({.resource = {.id = ids.entries}});
       pass_builder.set_storage_buffer_read({.resource = {.id = ids.keys}});
       pass_builder.set_storage_buffer_read({.resource = {.id = ids.counter}});
+    }
+  }
+
+  {
+    auto& pass_builder = graph.add_compute_pass("Generate Rays")
+                             .set_buffer_transfer_dst({.resource = {.id = cascades_->get_ray_offsets_id()}})
+                             .set_image_read({.resource = {.id = depth_id_}})
+                             .set_image_read({.resource = {.id = normal_id_}})
+                             .set_execute([this](vk::CommandBuffer cmd) { gen_rays_pass(cmd); });
+
+    for (const auto& ids: cascades_->get_hash_tables_ids()) {
+      pass_builder.set_storage_buffer_read({.resource = {.id = ids.entries}});
     }
   }
 
@@ -916,6 +939,30 @@ void Renderer3D::ray_offsets_pass(vk::CommandBuffer cmd)
   context_.update_resource_tracked_state(cascades_->get_ray_offsets_id(),
                                          {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                                           VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+}
+
+void Renderer3D::gen_rays_pass(vk::CommandBuffer cmd)
+{
+  cmd.bindPipeline(vk::PipelineBindPoint::eCompute, gen_rays_pipeline_.get());
+
+  const RayGenPushConstant push_constant{
+      .table = cascades_->get_hash_tables()[0].create_handle(),
+      .frame_data =
+          frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
+      .settings = cascades_->get_settings_buffer(),
+      .offsets = cascades_->get_ray_offsets_address(0),
+      .depth_id = DepthTexture,
+      .normal_id = NormalTexture,
+      .width = info_.window_size.first,
+      .height = info_.window_size.second,
+  };
+
+  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(RayGenPushConstant),
+                    &push_constant);
+
+  const uint32_t gx = (info_.window_size.first + 7) / 8;
+  const uint32_t gy = (info_.window_size.second + 7) / 8;
+  cmd.dispatch(gx, gy, 1);
 }
 
 void Renderer3D::probes_debug_pass(vk::CommandBuffer cmd)
@@ -1762,6 +1809,19 @@ void Renderer3D::create_pipelines(const RendererCreateInfo& create_info)
 
       debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(ray_offsets_pipeline_.get()),
                                       "Ray Offsets N-2..0 Pipeline");
+    }
+
+    {
+      const ComputePipelineDesc gen_rays_pipeline_desc{
+          .module = rays_shader_module_.get(),
+          .entry = "generate",
+          .layout = pipeline_layout_.get(),
+      };
+
+      gen_rays_pipeline_ = create_compute_pipeline(device_.get(), gen_rays_pipeline_desc);
+
+      debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(gen_rays_pipeline_.get()),
+                                      "Gen Rays Pipeline");
     }
   }
 

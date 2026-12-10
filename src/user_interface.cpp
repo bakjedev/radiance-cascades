@@ -165,7 +165,7 @@ void UserInterface::renderer_3d_panel([[maybe_unused]] Renderer3D& renderer)
     }
   }
   if (ImGui::InputFloat("Base spacing", &cfg.cascades.base_spacing))
-    cfg.cascades.base_spacing = std::max(cfg.cascades.base_spacing, 0.1f);
+    cfg.cascades.base_spacing = std::max(cfg.cascades.base_spacing, 0.01f);
 
   if (ImGui::InputFloat("Base LOD radius", &cfg.cascades.base_lod_radius))
     cfg.cascades.base_lod_radius = std::max(cfg.cascades.base_lod_radius, 1.0f);

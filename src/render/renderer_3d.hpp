@@ -275,6 +275,7 @@ private:
   vk::UniquePipeline count_rays_pipeline_;
   vk::UniquePipeline ray_offsets_top_pipeline_;
   vk::UniquePipeline ray_offsets_pipeline_;
+  vk::UniquePipeline gen_rays_pipeline_;
 
   vk::UniqueShaderModule composite_shader_module_;
   vk::UniquePipeline composite_pipeline_;
@@ -337,6 +338,7 @@ private:
   void init_cascades_pass(vk::CommandBuffer cmd);
   void count_rays_pass(vk::CommandBuffer cmd);
   void ray_offsets_pass(vk::CommandBuffer cmd);
+  void gen_rays_pass(vk::CommandBuffer cmd);
   void probes_debug_pass(vk::CommandBuffer cmd);
   void composite_pass(vk::CommandBuffer cmd) const;
   void probe_shading_pass(vk::CommandBuffer cmd) const;

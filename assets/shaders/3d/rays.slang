@@ -120,3 +120,53 @@ void offsets(uint3 dispatchThreadID : SV_DispatchThreadID, uniform OffsetsPushCo
         local_offset += pc.lower_num_rays[lower_index];
     }
 }
+
+struct RayGenPushConstant {
+    HashTable* table;
+    FrameData* frame_data;
+    CascadesSettings* settings;
+    Atomic<uint>* offsets;
+    uint depth_id;
+    uint normal_id;
+    uint width;
+    uint height;
+}
+
+[shader("compute")]
+[numthreads(8, 8)]
+void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushConstant pc) {
+    uint2 local = dispatchThreadID.xy;
+    uint2 size = uint2(pc.width, pc.height);
+    if (any(local >= size)) return;
+
+    int3 pixel = int3(local, 0);
+    float depth = textures[pc.depth_id].Load(pixel).x;
+
+    if (depth == 0.0) return;
+
+    float2 uv = (float2(local) + 0.5) / float2(size);
+    float2 ndc_xy = uv * 2.0 - 1.0;
+    float4 clip = float4(ndc_xy, depth, 1.0);
+    float4 world = mul(pc.frame_data.inv_view_proj, clip);
+    world.xyz /= world.w;
+
+    float2 normal_encoded = textures[pc.normal_id].Load(pixel).xy;
+    float3 normal = oct_decode(normal_encoded);
+
+    float3 distance = abs(world.xyz - pc.frame_data.camera_pos);
+    float largest = max(distance.x, max(distance.y, distance.z));
+    uint lod = uint(ceil(max(log2(largest / pc.settings.base_lod_radius), 0)));
+
+    float spacing = calculate_spacing(pc.settings.base_spacing, 0, lod);
+    Key key = encode_probe(quantize(world.xyz, spacing), lod);
+
+    uint32_t index = pc.table.get(key);
+    if (index == uint32_t::maxValue) return;
+    uint offset = pc.offsets[index].add(1);
+
+    float2 r2 = r2(offset);
+    float3 dir = decode_dir(r2);
+    dir = dir * sign(dir * normal);
+
+    // ray from world.xyz going in dir
+}

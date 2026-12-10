@@ -92,3 +92,19 @@ public float3 hash_to_color(uint h)
     float val = 0.85 + 0.15 * float(h >> 24) / 255.0;
     return hsv2rgb(float3(hue, sat, val));
 }
+
+static const uint2 R2_A = uint2(3242174889u, 2447445413u); // g * 2^32
+static const uint R2_START = 0x80000000u; // 0.5 * 2^32
+
+public float2 r2(uint n) {
+    uint2 v = R2_START + R2_A * n;
+    return float2(v >> 8) * (1.0 / 16777216.0);
+}
+
+public float3 decode_dir(float2 uv) {
+    float phi = uv.x * 2.0 * PI;
+    float z = 2.0 * uv.y - 1.0;
+    float r_sq = 1.0 - (z * z);
+    float r = r_sq > 0.0 ? sqrt(r_sq) : 0.0;
+    return float3(r * cos(phi), r * sin(phi), z);
+}
