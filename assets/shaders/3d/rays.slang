@@ -122,10 +122,11 @@ void offsets(uint3 dispatchThreadID : SV_DispatchThreadID, uniform OffsetsPushCo
 }
 
 struct RayGenPushConstant {
-    HashTable* table;
+    HashTable table;
     FrameData* frame_data;
     CascadesSettings* settings;
     Atomic<uint>* offsets;
+    uint64_t tlas_address;
     uint depth_id;
     uint normal_id;
     uint width;
@@ -168,5 +169,20 @@ void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushCo
     float3 dir = decode_dir(r2);
     dir = dir * sign(dir * normal);
 
-    // ray from world.xyz going in dir
+    RaytracingAccelerationStructure tlas = RaytracingAccelerationStructure(pc.tlas_address);
+
+    RayDesc ray;
+    ray.Origin = world.xyz;
+    ray.Direction = dir;
+    ray.TMin = 0.0;
+    ray.TMax = asfloat(0x7F7FFFFF); // massive
+
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+    query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
+
+    while (query.Proceed()) {}
+
+    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+        float hit_t = query.CommittedRayT();
+    }
 }

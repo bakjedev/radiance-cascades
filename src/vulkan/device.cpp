@@ -44,9 +44,10 @@ bool Device::is_device_suitable(const vk::PhysicalDevice& device)
     return false;
   }
 
-  const auto features = device.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
-                                            vk::PhysicalDeviceVulkan12Features, vk::PhysicalDeviceVulkan13Features,
-                                            vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();
+  const auto features =
+      device.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
+                          vk::PhysicalDeviceVulkan12Features, vk::PhysicalDeviceVulkan13Features,
+                          vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR>();
 
   if (!features.get<vk::PhysicalDeviceVulkan13Features>().dynamicRendering ||
       !features.get<vk::PhysicalDeviceVulkan13Features>().synchronization2) {
@@ -85,6 +86,10 @@ bool Device::is_device_suitable(const vk::PhysicalDevice& device)
   }
 
   if (!features.get<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>().accelerationStructure) {
+    return false;
+  }
+
+  if (!features.get<vk::PhysicalDeviceRayQueryFeaturesKHR>().rayQuery) {
     return false;
   }
 
@@ -141,7 +146,7 @@ void Device::create_device()
 
   vk::StructureChain<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
                      vk::PhysicalDeviceVulkan12Features, vk::PhysicalDeviceVulkan13Features,
-                     vk::PhysicalDeviceAccelerationStructureFeaturesKHR>
+                     vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR>
       feature_chain;
 
   feature_chain.get<vk::PhysicalDeviceVulkan13Features>().synchronization2 = vk::True;
@@ -173,6 +178,8 @@ void Device::create_device()
   feature_chain.get<vk::PhysicalDeviceFeatures2>().features.drawIndirectFirstInstance = vk::True;
 
   feature_chain.get<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>().accelerationStructure = vk::True;
+  
+  feature_chain.get<vk::PhysicalDeviceRayQueryFeaturesKHR>().rayQuery = vk::True;
 
   vk::DeviceCreateInfo create_info{};
   create_info.setPNext(&feature_chain.get<vk::PhysicalDeviceFeatures2>());

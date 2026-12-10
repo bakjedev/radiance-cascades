@@ -76,6 +76,7 @@ namespace {
     uint64_t frame_data;
     uint64_t settings;
     uint64_t offsets;
+    uint64_t tlas_address;
     uint32_t depth_id;
     uint32_t normal_id;
     uint32_t width;
@@ -497,6 +498,7 @@ void Renderer3D::compile()
                              .set_buffer_transfer_dst({.resource = {.id = cascades_->get_ray_offsets_id()}})
                              .set_image_read({.resource = {.id = depth_id_}})
                              .set_image_read({.resource = {.id = normal_id_}})
+                             .set_acceleration_structure_build_read({.resource = {.id = tlas_id_}})
                              .set_execute([this](vk::CommandBuffer cmd) { gen_rays_pass(cmd); });
 
     for (const auto& ids: cascades_->get_hash_tables_ids()) {
@@ -980,6 +982,7 @@ void Renderer3D::gen_rays_pass(vk::CommandBuffer cmd)
           frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
       .settings = cascades_->get_settings_buffer(),
       .offsets = cascades_->get_ray_offsets_address(0),
+      .tlas_address = tlas_addresses_[current_frame_],
       .depth_id = DepthTexture,
       .normal_id = NormalTexture,
       .width = info_.window_size.first,
