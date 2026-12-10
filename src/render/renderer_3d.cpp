@@ -228,7 +228,9 @@ void Renderer3D::render(RenderInfo info)
     upload_materials_ = false;
   }
   if (upload_primitives_) {
+    device_.get().waitIdle(); // bit blunt, could queue these uploads instead and handle the sync in next frame.
     upload_primitives();
+    create_blas();
     upload_primitives_ = false;
   }
 
@@ -331,6 +333,7 @@ GPUPrimitive Renderer3D::create_primitive(std::span<const Vertex> vertices, std:
   primitives_.push_back({.first_index = first_index,
                          .index_count = static_cast<uint32_t>(indices.size()),
                          .vertex_offset = vertex_offset,
+                         .vertex_count = static_cast<uint32_t>(vertices.size()),
                          .local_bounds = bounds});
   upload_primitives_ = true;
   return {id};
@@ -1201,10 +1204,112 @@ void Renderer3D::debug_line_pass(vk::CommandBuffer cmd)
   cmd.endRendering();
 }
 
+void Renderer3D::create_blas()
+{
+  blas_.clear();
+  blas_.resize(primitives_.size());
+
+  constexpr auto align_up = [](const vk::DeviceSize value, const vk::DeviceSize align) {
+    return (value + align - 1) & ~(align - 1);
+  };
+  constexpr vk::DeviceSize as_alignment = 256;
+  const vk::DeviceSize scratch_alignment =
+      device_.get_physical()
+          .getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceAccelerationStructurePropertiesKHR>()
+          .get<vk::PhysicalDeviceAccelerationStructurePropertiesKHR>()
+          .minAccelerationStructureScratchOffsetAlignment;
+
+  std::vector<vk::DeviceSize> as_offsets(primitives_.size());
+  std::vector<vk::DeviceSize> as_sizes(primitives_.size());
+  vk::DeviceSize as_size = 0;
+
+  std::vector<vk::DeviceSize> scratch_offsets(primitives_.size());
+  vk::DeviceSize scratch_size = 0;
+
+  std::vector<vk::AccelerationStructureGeometryKHR> geometries(primitives_.size());
+  std::vector<vk::AccelerationStructureBuildGeometryInfoKHR> builds(primitives_.size());
+  std::vector<vk::AccelerationStructureBuildRangeInfoKHR> ranges(primitives_.size());
+
+  // Fill geometries, builds, and ranges.
+  // Calculate sizes and offsets for the buffers.
+  for (uint32_t i = 0; i < primitives_.size(); i++) {
+    const auto& primitive = primitives_[i];
+    auto triangles =
+        vk::AccelerationStructureGeometryTrianglesDataKHR{}
+            .setVertexFormat(vk::Format::eR32G32B32Sfloat)
+            .setVertexData(vertex_buffer_->device_address().value() + primitive.vertex_offset * sizeof(Vertex))
+            .setVertexStride(sizeof(Vertex))
+            .setMaxVertex(primitive.vertex_count - 1)
+            .setIndexType(vk::IndexType::eUint32)
+            .setIndexData(index_buffer_->device_address().value() + primitive.first_index * sizeof(uint32_t));
+
+    geometries[i] = {vk::GeometryTypeKHR::eTriangles, triangles, vk::GeometryFlagBitsKHR::eOpaque};
+
+    builds[i] = vk::AccelerationStructureBuildGeometryInfoKHR{}
+                    .setType(vk::AccelerationStructureTypeKHR::eBottomLevel)
+                    .setFlags(vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace)
+                    .setGeometries(geometries[i]);
+
+    ranges[i] = vk::AccelerationStructureBuildRangeInfoKHR{
+        primitive.index_count / 3,
+        0,
+        0,
+        0,
+    };
+
+    const auto sizes = device_.get().getAccelerationStructureBuildSizesKHR(
+        vk::AccelerationStructureBuildTypeKHR::eDevice, builds[i], ranges[i].primitiveCount);
+
+    as_offsets[i] = align_up(as_size, as_alignment);
+    as_sizes[i] = sizes.accelerationStructureSize;
+    as_size = as_offsets[i] + as_sizes[i];
+
+    scratch_offsets[i] = align_up(scratch_size, scratch_alignment);
+    scratch_size = scratch_offsets[i] + sizes.buildScratchSize;
+  }
+
+  // Create buffers
+  acceleration_structure_buffer_.emplace(device_.get_allocator(), device_.get(),
+                                         BufferDesc{}
+                                             .set_size(as_size)
+                                             .set_usage(vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR |
+                                                        vk::BufferUsageFlagBits::eShaderDeviceAddress)
+                                             .set_debug_name("Acceleration structure buffer"));
+
+  const Buffer scratch_buffer{
+      device_.get_allocator(), device_.get(),
+      BufferDesc{}
+          .set_size(scratch_size + scratch_alignment)
+          .set_usage(vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress)};
+  const vk::DeviceAddress scratch_base = align_up(scratch_buffer.device_address().value(), scratch_alignment);
+
+  // Create BLASes and build them.
+  for (uint32_t i = 0; i < primitives_.size(); i++) {
+    blas_[i] = device_.get().createAccelerationStructureKHRUnique(
+        vk::AccelerationStructureCreateInfoKHR{}
+            .setBuffer(acceleration_structure_buffer_->buffer())
+            .setOffset(as_offsets[i])
+            .setSize(as_sizes[i])
+            .setType(vk::AccelerationStructureTypeKHR::eBottomLevel));
+
+    builds[i].dstAccelerationStructure = blas_[i].get();
+    builds[i].scratchData.deviceAddress = scratch_base + scratch_offsets[i];
+  }
+
+  immediate_.submit([&](vk::CommandBuffer cmd) {
+    std::vector<const vk::AccelerationStructureBuildRangeInfoKHR*> build_ranges(ranges.size());
+    for (size_t i = 0; i < ranges.size(); ++i) {
+      build_ranges[i] = &ranges[i];
+    }
+    cmd.buildAccelerationStructuresKHR(builds, build_ranges);
+  });
+
+  // TODO: acceleration structure compaction
+  // add eAllowCompaction and create a new buffer with compacted size and copy.
+}
+
 void Renderer3D::upload_primitives()
 {
-  device_.get().waitIdle(); // bit blunt, could queue these uploads instead and handle the sync in next frame.
-
   BufferDesc staging_desc{
       .usage = vk::BufferUsageFlagBits::eTransferSrc,
       .memory_usage = VMA_MEMORY_USAGE_AUTO,
@@ -1214,31 +1319,32 @@ void Renderer3D::upload_primitives()
   staging_desc.set_size(vertex_size);
   const Buffer staging_vertex{device_.get_allocator(), device_.get(), staging_desc};
   std::memcpy(staging_vertex.get_mapped_data(), vertices_.data(), vertex_size);
-  vertices_.clear();
 
   const auto index_size = indices_.size() * sizeof(uint32_t);
   staging_desc.set_size(index_size);
   const Buffer staging_index{device_.get_allocator(), device_.get(), staging_desc};
   std::memcpy(staging_index.get_mapped_data(), indices_.data(), index_size);
-  indices_.clear();
 
   const auto primitive_size = primitives_.size() * sizeof(Primitive);
   staging_desc.set_size(primitive_size);
   const Buffer staging_primitive{device_.get_allocator(), device_.get(), staging_desc};
   std::memcpy(staging_primitive.get_mapped_data(), primitives_.data(), primitive_size);
-  // primitives_.clear();
 
   vertex_buffer_.emplace(
       device_.get_allocator(), device_.get(),
       BufferDesc{.size = vertex_size,
-                 .usage = vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer,
+                 .usage = vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer |
+                          vk::BufferUsageFlagBits::eShaderDeviceAddress |
+                          vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR,
                  .memory_usage = VMA_MEMORY_USAGE_AUTO,
                  .debug_name = "Vertex Buffer"});
 
   index_buffer_.emplace(
       device_.get_allocator(), device_.get(),
       BufferDesc{.size = index_size,
-                 .usage = vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eIndexBuffer,
+                 .usage = vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eIndexBuffer |
+                          vk::BufferUsageFlagBits::eShaderDeviceAddress |
+                          vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR,
                  .memory_usage = VMA_MEMORY_USAGE_AUTO,
                  .debug_name = "Index Buffer"});
 
@@ -1269,6 +1375,10 @@ void Renderer3D::upload_primitives()
     info.setDstBuffer(primitive_buffer_->buffer());
     cmd.copyBuffer2(&info);
   });
+
+  vertices_.clear();
+  indices_.clear();
+  // primitives_.clear();
 }
 
 void Renderer3D::upload_geometry()

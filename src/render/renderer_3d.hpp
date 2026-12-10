@@ -102,7 +102,7 @@ private:
     uint32_t first_index;
     uint32_t index_count;
     uint32_t vertex_offset;
-    uint32_t pad{};
+    uint32_t vertex_count;
     glm::vec4 local_bounds;
   };
 
@@ -231,6 +231,8 @@ private:
   std::optional<Buffer> index_buffer_;
   std::optional<Buffer> primitive_buffer_;
 
+  std::optional<Buffer> acceleration_structure_buffer_;
+
   std::optional<Buffer> material_buffer_;
 
   std::optional<Buffer> geometries_buffer_;
@@ -327,6 +329,8 @@ private:
   vk::UniqueImageView composite_view_;
   fwrk::ResourceID composite_id_;
 
+  std::vector<vk::UniqueAccelerationStructureKHR> blas_;
+
   void compile();
 
   void imgui_pass(vk::CommandBuffer cmd) const;
@@ -374,6 +378,8 @@ private:
   void create_shadow_images();
 
   void update_light_shadows(uint32_t point_count, uint32_t spot_count);
+
+  void create_blas();
 
   void draw_geometry(vk::CommandBuffer cmd, uint32_t filter) const;
 
