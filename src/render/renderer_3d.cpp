@@ -382,19 +382,15 @@ void Renderer3D::compile()
 
   update_descriptors();
 
-  const bool debug_drawing = config_.debug.show_probes;
-
   graph.add_compute_pass("Build TLAS")
       .set_acceleration_structure_build_write({.resource = {.id = tlas_id_}})
       .set_acceleration_structure_build_scratch({.resource = {.id = tlas_scratch_id_}})
       .set_execute([this](vk::CommandBuffer cmd) { build_tlas_pass(cmd); });
 
-  if (debug_drawing) {
-    graph.add_compute_pass("Clear debug lines")
-        .set_buffer_transfer_dst({.resource = {.id = line_counter_buffer_id_}})
-        .set_execute(
-            [this](vk::CommandBuffer cmd) { cmd.fillBuffer(line_counter_buffer_->buffer(), 0, vk::WholeSize, 0); });
-  }
+  graph.add_compute_pass("Clear debug lines")
+      .set_buffer_transfer_dst({.resource = {.id = line_counter_buffer_id_}})
+      .set_execute(
+          [this](vk::CommandBuffer cmd) { cmd.fillBuffer(line_counter_buffer_->buffer(), 0, vk::WholeSize, 0); });
 
   graph.add_compute_pass("Cull")
       .set_buffer_transfer_dst({.resource = {.id = count_id_}}) // storage write inside pass
@@ -545,19 +541,17 @@ void Renderer3D::compile()
           {.resource = {.id = swapchain_proxy_}, .load_op = fwrk::LoadOp::DontCare, .store_op = fwrk::StoreOp::Store})
       .set_execute([this](vk::CommandBuffer cmd) { blit_pass(cmd); });
 
-  if (debug_drawing) {
-    graph.add_graphics_pass("Debug lines pass")
-        .set_storage_buffer_read(
-            {.resource = {.id = line_counter_buffer_id_}, .stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT})
-        .set_storage_buffer_write(
-            {.resource = {.id = line_draw_cmd_buffer_id_},
-             .stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT}) // transitioned to indirect inside pass
-        .set_vertex_buffer_input({.resource = {.id = line_vertex_buffer_id_}})
-        .set_color_attachment(
-            {.resource = {.id = swapchain_proxy_}, .load_op = fwrk::LoadOp::Load, .store_op = fwrk::StoreOp::Store})
-        .set_should_render(false) // can't call dispatch while rendering so doing it manually
-        .set_execute([this](vk::CommandBuffer cmd) { debug_line_pass(cmd); });
-  }
+  graph.add_graphics_pass("Debug lines pass")
+      .set_storage_buffer_read(
+          {.resource = {.id = line_counter_buffer_id_}, .stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT})
+      .set_storage_buffer_write(
+          {.resource = {.id = line_draw_cmd_buffer_id_},
+           .stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT}) // transitioned to indirect inside pass
+      .set_vertex_buffer_input({.resource = {.id = line_vertex_buffer_id_}})
+      .set_color_attachment(
+          {.resource = {.id = swapchain_proxy_}, .load_op = fwrk::LoadOp::Load, .store_op = fwrk::StoreOp::Store})
+      .set_should_render(false) // can't call dispatch while rendering so doing it manually
+      .set_execute([this](vk::CommandBuffer cmd) { debug_line_pass(cmd); });
 
   graph.add_graphics_pass("ImGui")
       .set_color_attachment({

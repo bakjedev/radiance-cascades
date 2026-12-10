@@ -224,7 +224,7 @@ void UserInterface::performance_panel(const fwrk::Graph::FrameTimings& timings)
                       ImPlotAxisFlags_AutoFit);
     ImPlot::SetupAxisLimits(ImAxis_X1, 0, PerfHistory - 1, ImPlotCond_Always);
     ImPlot::SetupAxisFormat(ImAxis_Y1, "%.2f ms");
-    ImPlot::SetupLegend(ImPlotLocation_South, ImPlotLegendFlags_Outside);
+    ImPlot::SetupLegend(ImPlotLocation_East, ImPlotLegendFlags_Outside);
 
     Timings ys1{0.0f};
     Timings ys2{0.0f};
