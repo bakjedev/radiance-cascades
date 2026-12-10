@@ -199,6 +199,7 @@ namespace {
 Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(create_info)
 {
   create_buffers();
+  create_tlas();
   create_render_targets(create_info.initial_extent);
   create_shadow_images();
   create_sampler();
@@ -381,6 +382,11 @@ void Renderer3D::compile()
   update_descriptors();
 
   const bool debug_drawing = config_.debug.show_probes;
+
+  graph.add_compute_pass("Build TLAS")
+      .set_acceleration_structure_build_write({.resource = {.id = tlas_id_}})
+      .set_acceleration_structure_build_scratch({.resource = {.id = tlas_scratch_id_}})
+      .set_execute([this](vk::CommandBuffer cmd) { build_tlas_pass(cmd); });
 
   if (debug_drawing) {
     graph.add_compute_pass("Clear debug lines")
@@ -568,6 +574,26 @@ void Renderer3D::compile()
 void Renderer3D::imgui_pass(vk::CommandBuffer cmd) const
 {
   ImGui_ImplVulkan_RenderDrawData(info_.imgui_draw_data, cmd);
+}
+
+void Renderer3D::build_tlas_pass(vk::CommandBuffer cmd) const
+{
+  const auto instances = vk::AccelerationStructureGeometryInstancesDataKHR{}.setArrayOfPointers(vk::False).setData(
+      tlas_instance_buffer_->device_address().value() + tlas_instances_size_ * current_frame_);
+
+  const auto geometry =
+      vk::AccelerationStructureGeometryKHR{}.setGeometryType(vk::GeometryTypeKHR::eInstances).setGeometry(instances);
+
+  const auto build = vk::AccelerationStructureBuildGeometryInfoKHR{}
+                         .setType(vk::AccelerationStructureTypeKHR::eTopLevel)
+                         .setFlags(vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastBuild)
+                         .setMode(vk::BuildAccelerationStructureModeKHR::eBuild)
+                         .setDstAccelerationStructure(tlas_[current_frame_].get())
+                         .setGeometries(geometry)
+                         .setScratchData(tlas_scratch_address_);
+
+  const vk::AccelerationStructureBuildRangeInfoKHR range{geometries_count_, 0, 0, 0};
+  cmd.buildAccelerationStructuresKHR(build, &range);
 }
 
 void Renderer3D::cull_pass(vk::CommandBuffer cmd)
@@ -1208,16 +1234,10 @@ void Renderer3D::create_blas()
 {
   blas_.clear();
   blas_.resize(primitives_.size());
+  blas_addresses_.clear();
+  blas_addresses_.resize(primitives_.size());
 
-  constexpr auto align_up = [](const vk::DeviceSize value, const vk::DeviceSize align) {
-    return (value + align - 1) & ~(align - 1);
-  };
   constexpr vk::DeviceSize as_alignment = 256;
-  const vk::DeviceSize scratch_alignment =
-      device_.get_physical()
-          .getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceAccelerationStructurePropertiesKHR>()
-          .get<vk::PhysicalDeviceAccelerationStructurePropertiesKHR>()
-          .minAccelerationStructureScratchOffsetAlignment;
 
   std::vector<vk::DeviceSize> as_offsets(primitives_.size());
   std::vector<vk::DeviceSize> as_sizes(primitives_.size());
@@ -1264,33 +1284,35 @@ void Renderer3D::create_blas()
     as_sizes[i] = sizes.accelerationStructureSize;
     as_size = as_offsets[i] + as_sizes[i];
 
-    scratch_offsets[i] = align_up(scratch_size, scratch_alignment);
+    scratch_offsets[i] = align_up(scratch_size, scratch_alignment_);
     scratch_size = scratch_offsets[i] + sizes.buildScratchSize;
   }
 
   // Create buffers
-  acceleration_structure_buffer_.emplace(device_.get_allocator(), device_.get(),
-                                         BufferDesc{}
-                                             .set_size(as_size)
-                                             .set_usage(vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR |
-                                                        vk::BufferUsageFlagBits::eShaderDeviceAddress)
-                                             .set_debug_name("Acceleration structure buffer"));
+  blas_buffer_.emplace(device_.get_allocator(), device_.get(),
+                       BufferDesc{}
+                           .set_size(as_size)
+                           .set_usage(vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR |
+                                      vk::BufferUsageFlagBits::eShaderDeviceAddress)
+                           .set_debug_name("Acceleration structure buffer"));
 
   const Buffer scratch_buffer{
       device_.get_allocator(), device_.get(),
       BufferDesc{}
-          .set_size(scratch_size + scratch_alignment)
+          .set_size(scratch_size + scratch_alignment_)
           .set_usage(vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress)};
-  const vk::DeviceAddress scratch_base = align_up(scratch_buffer.device_address().value(), scratch_alignment);
+  const vk::DeviceAddress scratch_base = align_up(scratch_buffer.device_address().value(), scratch_alignment_);
 
   // Create BLASes and build them.
   for (uint32_t i = 0; i < primitives_.size(); i++) {
     blas_[i] = device_.get().createAccelerationStructureKHRUnique(
         vk::AccelerationStructureCreateInfoKHR{}
-            .setBuffer(acceleration_structure_buffer_->buffer())
+            .setBuffer(blas_buffer_->buffer())
             .setOffset(as_offsets[i])
             .setSize(as_sizes[i])
             .setType(vk::AccelerationStructureTypeKHR::eBottomLevel));
+
+    blas_addresses_[i] = device_.get().getAccelerationStructureAddressKHR({blas_[i].get()});
 
     builds[i].dstAccelerationStructure = blas_[i].get();
     builds[i].scratchData.deviceAddress = scratch_base + scratch_offsets[i];
@@ -1383,10 +1405,11 @@ void Renderer3D::upload_primitives()
 
 void Renderer3D::upload_geometry()
 {
-  constexpr auto geometries_region = sizeof(Geometry) * max_geometries;
+  auto* geometries_mapping =
+      reinterpret_cast<Geometry*>(geometries_buffer_->get_mapped_data<std::byte>() + geometries_size_ * current_frame_);
 
-  auto* geometries_mapping = reinterpret_cast<Geometry*>(geometries_buffer_->get_mapped_data<std::byte>() +
-                                                         geometries_region * current_frame_);
+  auto* tlas_instances_mapping = reinterpret_cast<vk::AccelerationStructureInstanceKHR*>(
+      tlas_instance_buffer_->get_mapped_data<std::byte>() + tlas_instances_size_ * current_frame_);
 
   geometries_count_ = static_cast<uint32_t>(geometry_submissions_.size());
   for (uint32_t i = 0; i < geometry_submissions_.size(); i++) {
@@ -1416,6 +1439,19 @@ void Renderer3D::upload_geometry()
                                      .primitive = primitive,
                                      .material = material,
                                      .flags = flags};
+
+    const glm::mat4 transpose = glm::transpose(transform);
+    VkTransformMatrixKHR vk_transform_c;
+    std::memcpy(&vk_transform_c, &transpose, sizeof(vk::TransformMatrixKHR));
+    vk::TransformMatrixKHR vk_transform = vk_transform_c;
+
+    tlas_instances_mapping[i] =
+        vk::AccelerationStructureInstanceKHR{}
+            .setTransform(vk_transform)
+            .setInstanceCustomIndex(i)
+            .setMask(0xFF) // no culling
+            .setFlags(vk::GeometryInstanceFlagBitsKHR::eTriangleFacingCullDisable) // no face culling
+            .setAccelerationStructureReference(blas_addresses_[primitive.id]);
   }
   geometry_submissions_.clear();
 }
@@ -1705,6 +1741,72 @@ void Renderer3D::create_buffers()
           .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress)
           .set_allocate_flags(VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT)
           .set_debug_name("Frame info buffers"));
+}
+
+void Renderer3D::create_tlas()
+{
+  scratch_alignment_ =
+      device_.get_physical()
+          .getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceAccelerationStructurePropertiesKHR>()
+          .get<vk::PhysicalDeviceAccelerationStructurePropertiesKHR>()
+          .minAccelerationStructureScratchOffsetAlignment;
+
+  constexpr auto geometry = vk::AccelerationStructureGeometryInstancesDataKHR{}.setArrayOfPointers(vk::False);
+  constexpr auto geometries =
+      vk::AccelerationStructureGeometryKHR{}.setGeometryType(vk::GeometryTypeKHR::eInstances).setGeometry(geometry);
+
+  const auto build = vk::AccelerationStructureBuildGeometryInfoKHR{}
+                         .setType(vk::AccelerationStructureTypeKHR::eTopLevel)
+                         .setFlags(vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastBuild)
+                         .setMode(vk::BuildAccelerationStructureModeKHR::eBuild)
+                         .setGeometries(geometries);
+
+  const auto sizes = device_.get().getAccelerationStructureBuildSizesKHR(vk::AccelerationStructureBuildTypeKHR::eDevice,
+                                                                         build, max_geometries);
+
+  constexpr vk::DeviceSize as_alignment = 256;
+  tlas_size_ = align_up(sizes.accelerationStructureSize, as_alignment);
+  tlas_buffer_.emplace(device_.get_allocator(), device_.get(),
+                       BufferDesc{}
+                           .set_size(tlas_size_ * frames_in_flight)
+                           .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress |
+                                      vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR)
+                           .set_debug_name("TLAS Buffer"));
+  tlas_id_ = context_.import_buffer({.size = tlas_buffer_->size(), .state = fwrk::PhysicalState::Undefined},
+                                    tlas_buffer_->buffer());
+
+  // tlas_scratch_buffer_
+  const auto tlas_scratch_size = align_up(sizes.buildScratchSize, scratch_alignment_);
+  tlas_scratch_buffer_.emplace(
+      device_.get_allocator(), device_.get(),
+      BufferDesc{}
+          .set_size(tlas_scratch_size + scratch_alignment_)
+          .set_usage(vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress)
+          .set_debug_name("TLAS Scratch Buffer"));
+  tlas_scratch_address_ = align_up(tlas_scratch_buffer_->device_address().value(), scratch_alignment_);
+  tlas_scratch_id_ = context_.import_buffer(
+      {.size = tlas_scratch_buffer_->size(), .state = fwrk::PhysicalState::Undefined}, tlas_scratch_buffer_->buffer());
+
+  tlas_instances_size_ = sizeof(vk::AccelerationStructureInstanceKHR) * max_geometries;
+  tlas_instance_buffer_.emplace(
+      device_.get_allocator(), device_.get(),
+      BufferDesc{
+          .size = tlas_instances_size_ * frames_in_flight,
+          .usage = vk::BufferUsageFlagBits::eShaderDeviceAddress |
+                   vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR,
+          .memory_usage = VMA_MEMORY_USAGE_AUTO,
+          .alloc_flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+          .debug_name = "TLAS instance buffer"});
+
+  for (uint32_t i = 0; i < frames_in_flight; i++) {
+    tlas_[i] =
+        device_.get().createAccelerationStructureKHRUnique(vk::AccelerationStructureCreateInfoKHR{}
+                                                               .setBuffer(tlas_buffer_->buffer())
+                                                               .setOffset(tlas_size_ * i)
+                                                               .setSize(sizes.accelerationStructureSize)
+                                                               .setType(vk::AccelerationStructureTypeKHR::eTopLevel));
+    tlas_addresses_[i] = device_.get().getAccelerationStructureAddressKHR({tlas_[i].get()});
+  }
 }
 
 void Renderer3D::create_pipelines(const RendererCreateInfo& create_info)
@@ -2354,4 +2456,9 @@ void Renderer3D::transfer_barrier(vk::CommandBuffer cmd)
       vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
   };
   cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(transfer_barrier));
+}
+
+constexpr vk::DeviceSize Renderer3D::align_up(const vk::DeviceSize value, const vk::DeviceSize align)
+{
+  return (value + align - 1) & ~(align - 1);
 }

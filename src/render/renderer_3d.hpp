@@ -231,7 +231,10 @@ private:
   std::optional<Buffer> index_buffer_;
   std::optional<Buffer> primitive_buffer_;
 
-  std::optional<Buffer> acceleration_structure_buffer_;
+  std::optional<Buffer> blas_buffer_;
+  std::optional<Buffer> tlas_buffer_;
+  std::optional<Buffer> tlas_scratch_buffer_;
+  std::optional<Buffer> tlas_instance_buffer_;
 
   std::optional<Buffer> material_buffer_;
 
@@ -330,10 +333,21 @@ private:
   fwrk::ResourceID composite_id_;
 
   std::vector<vk::UniqueAccelerationStructureKHR> blas_;
+  std::vector<vk::DeviceAddress> blas_addresses_;
+  vk::DeviceSize tlas_instances_size_{};
+  vk::DeviceSize tlas_size_{};
+  std::array<vk::UniqueAccelerationStructureKHR, frames_in_flight> tlas_{};
+  std::array<vk::DeviceAddress, frames_in_flight> tlas_addresses_{};
+  vk::DeviceSize scratch_alignment_{};
+  vk::DeviceAddress tlas_scratch_address_{};
+
+  fwrk::ResourceID tlas_id_;
+  fwrk::ResourceID tlas_scratch_id_;
 
   void compile();
 
   void imgui_pass(vk::CommandBuffer cmd) const;
+  void build_tlas_pass(vk::CommandBuffer cmd) const;
   void cull_pass(vk::CommandBuffer cmd);
   void raster_pass(vk::CommandBuffer cmd) const;
   void shadow_pass(vk::CommandBuffer cmd) const;
@@ -369,6 +383,8 @@ private:
 
   void create_buffers();
 
+  void create_tlas();
+
   void create_pipelines(const RendererCreateInfo& create_info);
 
   void initialize_filters() const;
@@ -390,6 +406,7 @@ private:
   static float derive_light_range(float intensity, float exposure, float epsilon);
 
   static void transfer_barrier(vk::CommandBuffer cmd);
-};
 
+  static constexpr vk::DeviceSize align_up(vk::DeviceSize value, vk::DeviceSize align);
+};
 static_assert(RendererInterface<Renderer3D>);
