@@ -7,9 +7,7 @@ struct InitC0PushConstant {
     HashTable table;
     FrameData* frame_data;
     CascadesSettings* settings;
-    uint depth_id;
-    uint width;
-    uint height;
+    GBuffer* g_buffer;
 }
 
 [[vk::binding(2, 0)]] Texture2D textures[];
@@ -18,11 +16,11 @@ struct InitC0PushConstant {
 [numthreads(8, 8)]
 void init_c0(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InitC0PushConstant pc) {
     uint2 local = dispatchThreadID.xy;
-    uint2 size = uint2(pc.width, pc.height);
+    uint2 size = uint2(pc.frame_data.window_width, pc.frame_data.window_height);
     if (any(local >= size)) return;
 
     int3 pixel = int3(local, 0);
-    float depth = textures[pc.depth_id].Load(pixel).x;
+    float depth = textures[pc.g_buffer.depth].Load(pixel).x;
 
     if (depth == 0.0) return;
 

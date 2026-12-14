@@ -1,16 +1,6 @@
 module pbr;
 import common_3d;
 
-public struct Surface {
-    public float3 position;
-    public float3 normal;
-    public float3 color;
-    public float metallic;
-    public float roughness;
-    public float ao;
-    public float3 emissive;
-}
-
 public struct LightsData {
     public float4x4 spot_shadow_view_proj[4];
     public float4 spot_params[4];
@@ -197,11 +187,7 @@ static const float SPOT_SHADOW_RES   = 1024.0;
 [[vk::binding(2, 0)]] TextureCubeArray textureCubeArrays[];
 
 public struct Shadows {
-    public Cascades* cascades;
-    public uint shadow_map_id;
-    public uint shadow_sampler_id;
-    public uint point_shadow_id;
-    public uint spot_shadow_id;
+    public CascadedShadows* cascades;
     public float2 pixel;
 
     float sample_cascade(Texture2DArray shadow_map, SamplerComparisonState shadow_sampler, uint idx, float3 coord) {
@@ -222,8 +208,8 @@ public struct Shadows {
     }
 
     float sun_visibility(Surface surface) {
-        Texture2DArray shadow_map = textureArrays[shadow_map_id];
-        SamplerComparisonState shadow_sampler = shadowSamplers[shadow_sampler_id];
+        Texture2DArray shadow_map = textureArrays[cascades.cascaded_shadow_id];
+        SamplerComparisonState shadow_sampler = shadowSamplers[cascades.shadow_sampler_id];
         for (uint i = 0; i < SHADOW_CASCADE_COUNT; i++) {
             float3 coord;
             float edge;
@@ -265,8 +251,8 @@ public struct Shadows {
         float filter_radius = 2.0 * 2.0 / POINT_SHADOW_RES;
         float2x2 disc_rotation = poisson_rotation(pixel);
 
-        SamplerComparisonState shadow_sampler = shadowSamplers[shadow_sampler_id];
-        TextureCubeArray point_shadow_map = textureCubeArrays[point_shadow_id];
+        SamplerComparisonState shadow_sampler = shadowSamplers[cascades.shadow_sampler_id];
+        TextureCubeArray point_shadow_map = textureCubeArrays[cascades.point_shadow_id];
         float sum = 0.0;
         [unroll]
         for (uint i = 0; i < 16; ++i) {
@@ -294,8 +280,8 @@ public struct Shadows {
 
         float filter_radius_uv = 2.0 / SPOT_SHADOW_RES;
 
-        Texture2DArray spot_shadow_map = textureArrays[spot_shadow_id];
-        SamplerComparisonState shadow_sampler = shadowSamplers[shadow_sampler_id];
+        Texture2DArray spot_shadow_map = textureArrays[cascades.spot_shadow_id];
+        SamplerComparisonState shadow_sampler = shadowSamplers[cascades.shadow_sampler_id];
 
         return pcf_poisson(spot_shadow_map, shadow_sampler, shadow_uv, layer, shadow_ndc.z, filter_radius_uv, pixel);
     }

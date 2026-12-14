@@ -8,22 +8,21 @@ struct CountC0RaysPushConstant {
     FrameData* frame_data;
     CascadesSettings* settings;
     Atomic<uint>* num_rays;
-    uint depth_id;
-    uint width;
-    uint height;
+    GBuffer* g_buffer;
 }
 
 [[vk::binding(2, 0)]] Texture2D textures[];
+[[vk::binding(3, 0)]] SamplerState samplers[];
 
 [shader("compute")]
 [numthreads(8, 8)]
 void count_c0_rays(uint3 dispatchThreadID : SV_DispatchThreadID, uniform CountC0RaysPushConstant pc) {
     uint2 local = dispatchThreadID.xy;
-    uint2 size = uint2(pc.width, pc.height);
+    uint2 size = uint2(pc.frame_data.window_width, pc.frame_data.window_height);
     if (any(local >= size)) return;
 
     int3 pixel = int3(local, 0);
-    float depth = textures[pc.depth_id].Load(pixel).x;
+    float depth = textures[pc.g_buffer.depth].Load(pixel).x;
 
     if (depth == 0.0) return;
 
@@ -143,32 +142,119 @@ Vertex get_vertex(float* vertices, uint i) {
     return out;
 }
 
+struct Attributes {
+    float3 pos;
+    float3 normal;
+    float2 uv;
+    float2 uv1;
+    float4 tangent;
+    Material material;
+}
+
+struct RaySurfaceSampler {
+    uint textures_id;
+    uint samplers_id;
+    float4 sample(uint texture_idx, uint sampler_idx, float2 uv) {
+        return textures[NonUniformResourceIndex(textures_id + texture_idx)].SampleLevel(samplers[NonUniformResourceIndex(samplers_id + sampler_idx)], uv, 2);
+    }
+}
+
+Surface create_surface(Attributes att, RaySurfaceSampler sampler) {
+    float4 albedo = att.material.base_color;
+    Texture albedo_tex;
+    if (try_get_texture(att.material.albedo_tex, albedo_tex))
+    {
+        float2 uv = albedo_tex.uv == 0 ? att.uv : att.uv1;
+        albedo *= sampler.sample(albedo_tex.index, albedo_tex.sampler, uv);
+    }
+
+    float3 N = normalize(att.normal);
+    float3 T = normalize(att.tangent.xyz - N * dot(N, att.tangent.xyz));
+    float3 B = cross(N, T) * att.tangent.w;
+
+    float3 normal = float3(0.5, 0.5, 1.0);
+    Texture normal_tex;
+    if (try_get_texture(att.material.normal_tex, normal_tex))
+    {
+        float2 uv = normal_tex.uv == 0 ? att.uv : att.uv1;
+        normal = sampler.sample(normal_tex.index, normal_tex.sampler, uv).xyz;
+    }
+    normal = normal * 2.0 - 1.0;
+    normal.xy *= att.material.normal_scale;
+    float3 normal_ws = normalize(normal.x * T + normal.y * B + normal.z * N);
+
+    float2 metal_roughness = 1.0;
+    Texture metal_rough_tex;
+    if (try_get_texture(att.material.metal_roughness_tex, metal_rough_tex))
+    {
+        float2 uv = metal_rough_tex.uv == 0 ? att.uv : att.uv1;
+        metal_roughness = sampler.sample(metal_rough_tex.index, metal_rough_tex.sampler, uv).bg;
+    }
+    metal_roughness.x *= att.material.metallic;
+    metal_roughness.y *= att.material.roughness;
+
+    float occlusion = 1.0;
+    Texture occlusion_tex;
+    if (try_get_texture(att.material.occlusion_tex, occlusion_tex))
+    {
+        float2 uv = occlusion_tex.uv == 0 ? att.uv : att.uv1;
+        float value = sampler.sample(occlusion_tex.index, occlusion_tex.sampler, uv).r;
+        occlusion = 1.0 + att.material.occlusion_scale * (value - 1.0);
+    }
+
+    float3 emissive = 1.0;
+    Texture emissive_tex;
+    if (try_get_texture(att.material.emissive_tex, emissive_tex))
+    {
+        float2 uv = emissive_tex.uv == 0 ? att.uv : att.uv1;
+        emissive = sampler.sample(emissive_tex.index, emissive_tex.sampler, uv).rgb;
+    }
+    emissive *= att.material.emissive_color;
+
+    Surface surface;
+    surface.position = att.pos;
+    surface.normal = normal_ws;
+    surface.color = albedo.xyz;
+    surface.metallic = metal_roughness.x;
+    surface.roughness = metal_roughness.y;
+    surface.ao = occlusion;
+    surface.emissive = emissive;
+
+    return surface;
+}
+
+struct SceneGeometry {
+    Primitive* primitives;
+    uint32_t* indices;
+    float* vertex_floats;
+}
 
 struct RayGenPushConstant {
     HashTable table;
     FrameData* frame_data;
     CascadesSettings* settings;
+    LightsData* lights_data;
+    Light* lights;
+    CascadedShadows* cascaded_shadows;
     Atomic<uint>* offsets;
     uint64_t tlas_address;
     Geometry* geometries;
-    Primitive* primitives;
-    uint32_t* indices;
-    float* vertex_floats;
-    uint depth_id;
-    uint normal_id;
-    uint width;
-    uint height;
+    SceneGeometry* scene_geometry;
+    Material* materials;
+    GBuffer* g_buffer;
+    uint textures_id;
+    uint samplers_id;
 }
 
 [shader("compute")]
 [numthreads(8, 8)]
 void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushConstant pc) {
     uint2 local = dispatchThreadID.xy;
-    uint2 size = uint2(pc.width, pc.height);
+    uint2 size = uint2(pc.frame_data.window_width, pc.frame_data.window_height);
     if (any(local >= size)) return;
 
     int3 pixel = int3(local, 0);
-    float depth = textures[pc.depth_id].Load(pixel).x;
+    float depth = textures[pc.g_buffer.depth].Load(pixel).x;
 
     if (depth == 0.0) return;
 
@@ -178,7 +264,7 @@ void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushCo
     float4 world = mul(pc.frame_data.inv_view_proj, clip);
     world.xyz /= world.w;
 
-    float2 normal_encoded = textures[pc.normal_id].Load(pixel).xy;
+    float2 normal_encoded = textures[pc.g_buffer.normal].Load(pixel).xy;
     float3 normal = oct_decode(normal_encoded);
 
     float3 distance = abs(world.xyz - pc.frame_data.camera_pos);
@@ -217,15 +303,29 @@ void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushCo
         float3x4 hit_world = query.CommittedObjectToWorld3x4();
 
         Geometry geometry = pc.geometries[hit_inst];
-        Primitive primitive = pc.primitives[geometry.primitive];
+        SceneGeometry* scene = pc.scene_geometry;
+        Primitive primitive = scene.primitives[geometry.primitive];
 
         uint tri_base = primitive.first_index + 3 * hit_prim;
-        uint3 tri = uint3(pc.indices[tri_base], pc.indices[tri_base + 1], pc.indices[tri_base + 2]) + primitive.vertex_offset;
+        uint3 tri = uint3(scene.indices[tri_base], scene.indices[tri_base + 1], scene.indices[tri_base + 2]) + primitive.vertex_offset;
 
-        Vertex v0 = get_vertex(pc.vertex_floats, tri.x);
-        Vertex v1 = get_vertex(pc.vertex_floats, tri.y);
-        Vertex v2 = get_vertex(pc.vertex_floats, tri.z);
+        Vertex v0 = get_vertex(scene.vertex_floats, tri.x);
+        Vertex v1 = get_vertex(scene.vertex_floats, tri.y);
+        Vertex v2 = get_vertex(scene.vertex_floats, tri.z);
+
+        Material material = pc.materials[geometry.material];
 
         float3 weights = float3(1.0 - hit_bary.x - hit_bary.y, hit_bary.x, hit_bary.y);
+
+        Attributes attributes;
+        attributes.pos = v0.position * weights.x + v1.position * weights.y + v2.position * weights.z;
+        attributes.normal = v0.normal * weights.x + v1.normal * weights.y + v2.normal * weights.z;
+        attributes.uv = v0.tex_coord_0 * weights.x + v1.tex_coord_0 * weights.y + v2.tex_coord_0 * weights.z;
+        attributes.uv1 = v0.tex_coord_1 * weights.x + v1.tex_coord_1 * weights.y + v2.tex_coord_1 * weights.z;
+        attributes.tangent = v0.tangent * weights.x + v1.tangent * weights.y + v2.tangent * weights.z;
+
+        Surface surface = create_surface(attributes, RaySurfaceSampler(pc.textures_id, pc.samplers_id));
+        Shadows shadows = {pc.cascaded_shadows, float2(local)};
+        float3 color = shade(surface, -dir, pc.frame_data, pc.lights_data, pc.lights, TraceBRDF(), shadows);
     }
 }

@@ -12,9 +12,9 @@ public struct DispatchCommand {
 public struct FrameData {
     public float4x4 inv_view_proj;
     public float3 camera_pos;
-    public float pad_0;
+    public uint window_width;
     public float3 sun_dir;
-    public float pad_1;
+    public uint window_height;
     public float3 sun_color;
     public float sun_intensity;
     public float3 ambient;
@@ -40,13 +40,16 @@ public struct Geometry {
     public uint pad;
 }
 
-public struct Cascades {
+public struct CascadedShadows {
     public float4x4 world_to_shadow_clip[4];
     public float4 world_units_per_texel;
     public float4 filter_radius_per_texel;
     public float inv_res;
     public float blend;
-    public float2 pad;
+    public uint cascaded_shadow_id;
+    public uint shadow_sampler_id;
+    public uint point_shadow_id;
+    public uint spot_shadow_id;
 }
 
 public struct CascadesSettings {
@@ -56,12 +59,65 @@ public struct CascadesSettings {
     public float base_lod_radius;
 }
 
+public struct Material {
+    public float4 base_color;
+    public float3 emissive_color;
+    public float metallic;
+    public float roughness;
+    public float normal_scale;
+    public float occlusion_scale;
+    public uint albedo_tex;
+    public uint metal_roughness_tex;
+    public uint normal_tex;
+    public uint occlusion_tex;
+    public uint emissive_tex;
+    public bool alpha_mode;
+    public float alpha_cutoff;
+    uint pad_0;
+    uint pad_1;
+}
+
+public struct GBuffer {
+    public uint32_t albedo;
+    public uint32_t normal;
+    public uint32_t pbr;
+    public uint32_t emissive;
+    public uint32_t depth;
+}
+
 public float3 oct_decode(float2 f)
 {
     float3 n = float3(f, 1.0 - abs(f.x) - abs(f.y));
     float t = saturate(-n.z);
     n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
     return normalize(n);
+}
+
+static const uint MaterialTextureBits = 23u;
+static const uint MaterialTextureMask = (1u << MaterialTextureBits) - 1u;
+static const uint MaterialSamplerShift  = MaterialTextureBits + 1u;
+
+public struct Texture {
+    public uint index;
+    public uint uv;
+    public uint sampler;
+};
+
+public bool try_get_texture(uint packed, out Texture texture) {
+  texture.index = packed & MaterialTextureMask;
+  texture.uv = (packed >> MaterialTextureBits) & 1u;
+  texture.sampler = packed >> MaterialSamplerShift;
+  return texture.index != MaterialTextureMask;
+}
+
+public struct Surface {
+    public float3 position;
+    public float3 normal;
+    public float3 color;
+    public float metallic;
+    public float roughness;
+    public float ao;
+    public float3 emissive;
 }
 
 public float3 id_to_color(uint id) {

@@ -35,9 +35,7 @@ namespace {
     GpuHashTable::Handle table;
     uint64_t frame_data;
     uint64_t settings;
-    uint32_t depth_id;
-    uint32_t width;
-    uint32_t height;
+    uint64_t g_buffer;
   };
 
   struct InitCascadesPushConstant {
@@ -75,16 +73,17 @@ namespace {
     GpuHashTable::Handle table;
     uint64_t frame_data;
     uint64_t settings;
+    uint64_t lights_data;
+    uint64_t lights;
+    uint64_t cascaded_shadows;
     uint64_t offsets;
     uint64_t tlas_address;
     uint64_t geometries;
-    uint64_t primitives;
-    uint64_t indices;
-    uint64_t vertices;
-    uint32_t depth_id;
-    uint32_t normal_id;
-    uint32_t width;
-    uint32_t height;
+    uint64_t scene_geometry;
+    uint64_t materials;
+    uint64_t g_buffer;
+    uint32_t textures_id;
+    uint32_t samplers_id;
   };
 
   struct DebugRenderer {
@@ -107,9 +106,7 @@ namespace {
     uint64_t frame_data;
     uint64_t settings;
     uint64_t num_rays;
-    uint32_t depth_id;
-    uint32_t width;
-    uint32_t height;
+    uint64_t g_buffer;
   };
 
   struct CompositePushConstant {
@@ -117,24 +114,16 @@ namespace {
     uint64_t cascades;
     uint64_t lights_data;
     uint64_t lights;
+    uint64_t g_buffer;
     uint32_t composite_id;
-    uint32_t cascaded_shadow_id;
-    uint32_t shadow_sampler_id;
-    uint32_t point_shadow_id;
-    uint32_t spot_shadow_id;
-    uint32_t albedo_id;
-    uint32_t normal_id;
-    uint32_t pbr_id;
-    uint32_t emissive_id;
-    uint32_t depth_id;
   };
 
   struct ProbeShadingPushConstant {
     uint64_t frame_data;
     uint64_t settings;
+    uint64_t g_buffer;
     uint32_t composite_id;
     uint32_t normal_id;
-    uint32_t depth_id;
     uint32_t cascade;
   };
 
@@ -155,6 +144,20 @@ namespace {
   struct IndirectDispatchPushConstant {
     GpuHashTable::Handle table;
     uint64_t command;
+  };
+
+  struct GBufferTextures {
+    uint32_t albedo;
+    uint32_t normal;
+    uint32_t pbr;
+    uint32_t emissive;
+    uint32_t depth;
+  };
+
+  struct SceneGeometry {
+    uint64_t primitives;
+    uint64_t indices;
+    uint64_t vertices;
   };
 
   enum TextureDescriptors {
@@ -735,9 +738,7 @@ void Renderer3D::init_c0_pass(vk::CommandBuffer cmd)
       .frame_data =
           frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
       .settings = cascades_->get_settings_buffer(),
-      .depth_id = DepthTexture,
-      .width = info_.window_size.first,
-      .height = info_.window_size.second,
+      .g_buffer = g_buffer_textures_buffer_->device_address().value(),
   };
 
   cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(InitC0PushConstant),
@@ -865,9 +866,7 @@ void Renderer3D::count_rays_pass(vk::CommandBuffer cmd)
             frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
         .settings = cascades_->get_settings_buffer(),
         .num_rays = cascades_->get_num_rays_address(0),
-        .depth_id = DepthTexture,
-        .width = info_.window_size.first,
-        .height = info_.window_size.second,
+        .g_buffer = g_buffer_textures_buffer_->device_address().value(),
     };
 
     cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(CountC0RaysPushConstant),
@@ -979,16 +978,19 @@ void Renderer3D::gen_rays_pass(vk::CommandBuffer cmd)
       .frame_data =
           frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
       .settings = cascades_->get_settings_buffer(),
+      .lights_data =
+          frame_info_buffer_->device_address().value() + lights_data_base_ + sizeof(LightsData) * current_frame_,
+      .lights = lights_buffer_->device_address().value(),
+      .cascaded_shadows =
+          frame_info_buffer_->device_address().value() + cascades_base_ + sizeof(CascadedShadows) * current_frame_,
       .offsets = cascades_->get_ray_offsets_address(0),
       .tlas_address = tlas_addresses_[current_frame_],
       .geometries = geometries_buffer_->device_address().value(),
-      .primitives = primitive_buffer_->device_address().value(),
-      .indices = index_buffer_->device_address().value(),
-      .vertices = vertex_buffer_->device_address().value(),
-      .depth_id = DepthTexture,
-      .normal_id = NormalTexture,
-      .width = info_.window_size.first,
-      .height = info_.window_size.second,
+      .scene_geometry = scene_geometry_buffer_->device_address().value(),
+      .materials = material_buffer_->device_address().value(),
+      .g_buffer = g_buffer_textures_buffer_->device_address().value(),
+      .textures_id = Textures,
+      .samplers_id = TextureSamplers,
   };
 
   cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(RayGenPushConstant),
@@ -1104,16 +1106,8 @@ void Renderer3D::composite_pass(vk::CommandBuffer cmd) const
       .lights_data =
           frame_info_buffer_->device_address().value() + lights_data_base_ + sizeof(LightsData) * current_frame_,
       .lights = lights_buffer_->device_address().value(),
+      .g_buffer = g_buffer_textures_buffer_->device_address().value(),
       .composite_id = CompositeImage,
-      .cascaded_shadow_id = CascadedShadowArrayTexture,
-      .shadow_sampler_id = ShadowSampler,
-      .point_shadow_id = PointShadowArrayTexture,
-      .spot_shadow_id = SpotShadowArrayTexture,
-      .albedo_id = AlbedoTexture,
-      .normal_id = NormalTexture,
-      .pbr_id = PBRTexture,
-      .emissive_id = EmissiveTexture,
-      .depth_id = DepthTexture,
   };
 
   cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(CompositePushConstant),
@@ -1132,9 +1126,9 @@ void Renderer3D::probe_shading_pass(vk::CommandBuffer cmd) const
       .frame_data =
           frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
       .settings = cascades_->get_settings_buffer(),
+      .g_buffer = g_buffer_textures_buffer_->device_address().value(),
       .composite_id = CompositeImage,
       .normal_id = NormalTexture,
-      .depth_id = DepthTexture,
       .cascade = config_.debug.shade_probes_cascade,
   };
 
@@ -1401,6 +1395,11 @@ void Renderer3D::upload_primitives()
     info.setSrcBuffer(staging_primitive.buffer());
     info.setDstBuffer(primitive_buffer_->buffer());
     cmd.copyBuffer2(&info);
+
+    const SceneGeometry scene_geometry{.primitives = primitive_buffer_->device_address().value(),
+                                       .indices = index_buffer_->device_address().value(),
+                                       .vertices = vertex_buffer_->device_address().value()};
+    cmd.updateBuffer(scene_geometry_buffer_->buffer(), 0, sizeof(SceneGeometry), &scene_geometry);
   });
 
   vertices_.clear();
@@ -1554,6 +1553,8 @@ void Renderer3D::update_frame_data()
   frame_data_.ambient = config_.lighting.ambient;
   frame_data_.ambient_indirect = config_.lighting.ambient_indirect;
   frame_data_.inv_view_proj = glm::inverse(info_.projection * info_.view);
+  frame_data_.window_width = info_.window_size.first;
+  frame_data_.window_height = info_.window_size.second;
   if (!config_.debug.pause_cam_pos) frame_data_.camera_pos = -glm::vec3(info_.view[3]) * glm::mat3(info_.view);
   std::memcpy(frame_info_buffer_->get_mapped_data<std::byte>() + sizeof(FrameData) * current_frame_, &frame_data_,
               sizeof(FrameData));
@@ -1738,6 +1739,29 @@ void Renderer3D::create_buffers()
   frame_data_base_ = static_cast<vk::DeviceSize>(0);
   cascades_base_ = sizeof(FrameData) * frames_in_flight;
   lights_data_base_ = cascades_base_ + sizeof(CascadedShadows) * frames_in_flight;
+
+  g_buffer_textures_buffer_.emplace(
+      device_.get_allocator(), device_.get(),
+      BufferDesc{}
+          .set_size(sizeof(GBufferTextures))
+          .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst)
+          .set_debug_name("G-Buffer textures buffer"));
+
+  scene_geometry_buffer_.emplace(
+      device_.get_allocator(), device_.get(),
+      BufferDesc{}
+          .set_size(sizeof(SceneGeometry))
+          .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst)
+          .set_debug_name("Scene geometry buffer"));
+
+  immediate_.submit([&](vk::CommandBuffer cmd) {
+    constexpr GBufferTextures textures{.albedo = AlbedoTexture,
+                                       .normal = NormalTexture,
+                                       .pbr = PBRTexture,
+                                       .emissive = EmissiveTexture,
+                                       .depth = DepthTexture};
+    cmd.updateBuffer(g_buffer_textures_buffer_->buffer(), 0, sizeof(GBufferTextures), &textures);
+  });
 
   frame_info_buffer_.emplace(
       device_.get_allocator(), device_.get(),
@@ -2411,6 +2435,11 @@ void Renderer3D::update_cascaded_shadows()
 
   cascaded_shadows_.inv_res = 1.0 / CascadedShadows::Resolution;
   cascaded_shadows_.blend = CascadedShadows::Blend;
+
+  cascaded_shadows_.cascaded_shadow_id = CascadedShadowArrayTexture;
+  cascaded_shadows_.shadow_sampler_id = ShadowSampler;
+  cascaded_shadows_.point_shadow_id = PointShadowArrayTexture;
+  cascaded_shadows_.spot_shadow_id = SpotShadowArrayTexture;
 
   std::memcpy(
       frame_info_buffer_->get_mapped_data<std::byte>() + cascades_base_ + sizeof(CascadedShadows) * current_frame_,

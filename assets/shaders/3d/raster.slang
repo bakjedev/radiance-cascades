@@ -24,24 +24,6 @@ struct FSOutput {
     float3 emissive : SV_Target3;
 }
 
-struct Material {
-    float4 base_color;
-    float3 emissive_color;
-    float metallic;
-    float roughness;
-    float normal_scale;
-    float occlusion_scale;
-    uint albedo_tex;
-    uint metal_roughness_tex;
-    uint normal_tex;
-    uint occlusion_tex;
-    uint emissive_tex;
-    bool alpha_mode;
-    float alpha_cutoff;
-    uint pad_0;
-    uint pad_1;
-}
-
 struct PushConstant {
     float4x4 view_proj;
     Geometry* geometries;
@@ -83,28 +65,11 @@ VSOutput vs_main(VSInput input, uint instanceID : SV_StartInstanceLocation, unif
 [[vk::binding(2, 0)]] Texture2D textures[];
 [[vk::binding(3, 0)]] SamplerState samplers[];
 
-static const uint MaterialTextureBits = 23u;
-static const uint MaterialTextureMask = (1u << MaterialTextureBits) - 1u;
-static const uint MaterialSamplerShift  = MaterialTextureBits + 1u;
-
-struct Texture {
-    uint index;
-    uint uv;
-    uint sampler;
-};
-
-bool try_get_texture(uint packed, out Texture texture) {
-  texture.index = packed & MaterialTextureMask;
-  texture.uv = (packed >> MaterialTextureBits) & 1u;
-  texture.sampler = packed >> MaterialSamplerShift;
-  return texture.index != MaterialTextureMask;
-}
-
 float2 sign_not_zero(float2 v) {
     return float2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
 }
 
-float2 oct_encode(float3 n) {
+public float2 oct_encode(float3 n) {
     n /= (abs(n.x) + abs(n.y) + abs(n.z));
     float2 p = n.xy;
     if (n.z < 0.0)

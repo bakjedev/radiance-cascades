@@ -135,7 +135,9 @@ private:
   struct FrameData {
     glm::mat4 inv_view_proj;
     alignas(16) glm::vec3 camera_pos;
+    uint32_t window_width;
     alignas(16) glm::vec3 sun_dir;
+    uint32_t window_height;
     alignas(16) glm::vec3 sun_color;
     float sun_intensity;
     alignas(16) glm::vec3 ambient;
@@ -154,7 +156,10 @@ private:
     glm::vec4 filter_radius_per_texel;
     float inv_res;
     float blend;
-    glm::vec2 pad;
+    uint32_t cascaded_shadow_id;
+    uint32_t shadow_sampler_id;
+    uint32_t point_shadow_id;
+    uint32_t spot_shadow_id;
   };
 
   struct FilterLayout {
@@ -256,7 +261,11 @@ private:
 
   std::optional<Buffer> lights_buffer_;
 
+  std::optional<Buffer> g_buffer_textures_buffer_;
+  std::optional<Buffer> scene_geometry_buffer_;
+
   std::optional<Buffer> frame_info_buffer_;
+
 
   vk::UniquePipelineLayout pipeline_layout_;
 

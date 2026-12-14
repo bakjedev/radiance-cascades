@@ -4,9 +4,9 @@ import probe;
 struct PushConstant {
     FrameData* frame_data;
     CascadesSettings* settings;
+    GBuffer* g_buffer;
     uint composite_id;
     uint normal_id;
-    uint depth_id;
     uint cascade;
 }
 
@@ -24,7 +24,7 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uniform PushConstant pc)
 
     int3 pixel = int3(local, 0);
 
-    float depth = textures[pc.depth_id].Load(pixel).x;
+    float depth = textures[pc.g_buffer.depth].Load(pixel).x;
 
     if (depth == 0.0) {
         storageImagesF[pc.composite_id].Store(local, float4(0.01, 0.01, 0.01, 1.0));
