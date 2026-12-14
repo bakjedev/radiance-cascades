@@ -23,6 +23,14 @@ public struct FrameData {
     public float pad_3;
 }
 
+public struct Primitive {
+    public uint first_index;
+    public uint index_count;
+    public uint vertex_offset;
+    uint pad;
+    public float4 local_bounds;
+}
+
 public struct Geometry {
     public float4x4 transform;
     public float4 bounds;

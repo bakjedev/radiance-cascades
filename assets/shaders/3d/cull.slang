@@ -8,14 +8,6 @@ struct IndirectCommand {
     uint first_instance;
 };
 
-struct Primitive {
-    uint first_index;
-    uint index_count;
-    uint vertex_offset;
-    uint pad;
-    float4 local_bounds;
-}
-
 struct Filter {
     float4 planes[6];
     uint include_mask;

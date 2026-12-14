@@ -77,6 +77,10 @@ namespace {
     uint64_t settings;
     uint64_t offsets;
     uint64_t tlas_address;
+    uint64_t geometries;
+    uint64_t primitives;
+    uint64_t indices;
+    uint64_t vertices;
     uint32_t depth_id;
     uint32_t normal_id;
     uint32_t width;
@@ -977,6 +981,10 @@ void Renderer3D::gen_rays_pass(vk::CommandBuffer cmd)
       .settings = cascades_->get_settings_buffer(),
       .offsets = cascades_->get_ray_offsets_address(0),
       .tlas_address = tlas_addresses_[current_frame_],
+      .geometries = geometries_buffer_->device_address().value(),
+      .primitives = primitive_buffer_->device_address().value(),
+      .indices = index_buffer_->device_address().value(),
+      .vertices = vertex_buffer_->device_address().value(),
       .depth_id = DepthTexture,
       .normal_id = NormalTexture,
       .width = info_.window_size.first,

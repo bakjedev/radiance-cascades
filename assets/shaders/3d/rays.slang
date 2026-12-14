@@ -1,4 +1,5 @@
 import common_3d;
+import pbr;
 import hash_table;
 import probe;
 
@@ -121,12 +122,38 @@ void offsets(uint3 dispatchThreadID : SV_DispatchThreadID, uniform OffsetsPushCo
     }
 }
 
+struct Vertex {
+    float3 position;
+    float3 normal;
+    float2 tex_coord_0;
+    float2 tex_coord_1;
+    float4 tangent;
+}
+
+static const uint VERTEX_FLOATS = 14;
+
+Vertex get_vertex(float* vertices, uint i) {
+    Vertex out;
+    float* vertex = vertices + i * VERTEX_FLOATS;
+    out.position = float3(vertex[0], vertex[1], vertex[2]);
+    out.normal = float3(vertex[3], vertex[4], vertex[5]);
+    out.tex_coord_0 = float2(vertex[6], vertex[7]);
+    out.tex_coord_1 = float2(vertex[8], vertex[9]);
+    out.tangent = float4(vertex[10], vertex[11], vertex[12], vertex[13]);
+    return out;
+}
+
+
 struct RayGenPushConstant {
     HashTable table;
     FrameData* frame_data;
     CascadesSettings* settings;
     Atomic<uint>* offsets;
     uint64_t tlas_address;
+    Geometry* geometries;
+    Primitive* primitives;
+    uint32_t* indices;
+    float* vertex_floats;
     uint depth_id;
     uint normal_id;
     uint width;
@@ -177,12 +204,28 @@ void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushCo
     ray.TMin = 0.0;
     ray.TMax = asfloat(0x7F7FFFFF); // massive
 
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE> query;
     query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
 
     while (query.Proceed()) {}
 
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
         float hit_t = query.CommittedRayT();
+        float2 hit_bary = query.CommittedRayBarycentrics(); // b1 & b2
+        uint hit_inst = query.CommittedInstanceID();
+        uint hit_prim = query.CommittedPrimitiveIndex();
+        float3x4 hit_world = query.CommittedObjectToWorld3x4();
+
+        Geometry geometry = pc.geometries[hit_inst];
+        Primitive primitive = pc.primitives[geometry.primitive];
+
+        uint tri_base = primitive.first_index + 3 * hit_prim;
+        uint3 tri = uint3(pc.indices[tri_base], pc.indices[tri_base + 1], pc.indices[tri_base + 2]) + primitive.vertex_offset;
+
+        Vertex v0 = get_vertex(pc.vertex_floats, tri.x);
+        Vertex v1 = get_vertex(pc.vertex_floats, tri.y);
+        Vertex v2 = get_vertex(pc.vertex_floats, tri.z);
+
+        float3 weights = float3(1.0 - hit_bary.x - hit_bary.y, hit_bary.x, hit_bary.y);
     }
 }
