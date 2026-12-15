@@ -41,6 +41,10 @@ public:
   [[nodiscard]] vk::Buffer get_ray_offsets_buffer() const;
   [[nodiscard]] fwrk::ResourceID get_ray_offsets_id() const;
 
+  [[nodiscard]] uint64_t get_probes_address(uint32_t cascade) const;
+  [[nodiscard]] vk::Buffer get_probes_buffer() const;
+  [[nodiscard]] fwrk::ResourceID get_probes_id() const;
+
   [[nodiscard]] uint32_t cascades_count() const;
 
 private:
@@ -63,6 +67,10 @@ private:
   fwrk::ResourceID ray_offsets_id_;
   std::vector<uint64_t> ray_offsets_bases_;
 
+  std::optional<Buffer> probes_buffer_;
+  fwrk::ResourceID probes_id_;
+  uint64_t probes_size_{};
+
   std::optional<Buffer> indirect_dispatch_buffer_;
   fwrk::ResourceID indirect_dispatch_id_;
 
@@ -71,6 +79,7 @@ private:
     uint32_t base_probes;
     float base_spacing;
     float base_lod_radius;
+    uint32_t base_dirs;
   } settings_{};
   std::optional<Buffer> settings_buffer_;
   std::optional<Buffer> settings_staging_buffer_;

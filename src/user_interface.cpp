@@ -170,6 +170,12 @@ void UserInterface::renderer_3d_panel([[maybe_unused]] Renderer3D& renderer)
   if (ImGui::InputFloat("Base LOD radius", &cfg.cascades.base_lod_radius))
     cfg.cascades.base_lod_radius = std::max(cfg.cascades.base_lod_radius, 1.0f);
 
+  {
+    constexpr uint32_t step = 1;
+    if (ImGui::InputScalar("Base directions", ImGuiDataType_U32, &cfg.cascades.base_dirs, &step))
+      cfg.cascades.base_dirs = std::max(cfg.cascades.base_dirs, 0u);
+  }
+
   ImGui::EndGroup();
 
   if (ImGui::IsItemDeactivatedAfterEdit()) {

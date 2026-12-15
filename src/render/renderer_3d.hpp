@@ -32,6 +32,7 @@ struct Renderer3DConfig {
     uint32_t base_probes = 1 << 18;
     float base_spacing = 0.5f;
     float base_lod_radius = 10.0f;
+    uint32_t base_dirs = 32;
   } cascades;
 };
 
@@ -227,6 +228,8 @@ private:
   vk::DeviceSize cascades_base_{};
   vk::DeviceSize lights_data_base_{};
 
+  vk::DeviceSize frame_addr_size_{};
+
   std::vector<vk::UniqueSampler> samplers_;
   vk::UniqueSampler cascaded_shadow_sampler_;
 
@@ -261,11 +264,14 @@ private:
 
   std::optional<Buffer> lights_buffer_;
 
+  std::optional<Buffer> ray_hit_buffer_;
+  fwrk::ResourceID ray_hit_buffer_id_;
+
   std::optional<Buffer> g_buffer_textures_buffer_;
   std::optional<Buffer> scene_geometry_buffer_;
 
   std::optional<Buffer> frame_info_buffer_;
-
+  std::optional<Buffer> frame_addr_buffer_;
 
   vk::UniquePipelineLayout pipeline_layout_;
 
@@ -389,6 +395,8 @@ private:
   void update_cascaded_shadows();
 
   void create_render_targets(vk::Extent2D extent);
+
+  void create_ray_hit_buffer(vk::Extent2D extent);
 
   void create_buffers();
 

@@ -5,7 +5,7 @@ import debug_renderer;
 
 struct InitC0PushConstant {
     HashTable table;
-    FrameData* frame_data;
+    FrameAddresses* frame_addr;
     CascadesSettings* settings;
     GBuffer* g_buffer;
 }
@@ -16,7 +16,7 @@ struct InitC0PushConstant {
 [numthreads(8, 8)]
 void init_c0(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InitC0PushConstant pc) {
     uint2 local = dispatchThreadID.xy;
-    uint2 size = uint2(pc.frame_data.window_width, pc.frame_data.window_height);
+    uint2 size = uint2(pc.frame_addr.frame_data.window_width, pc.frame_addr.frame_data.window_height);
     if (any(local >= size)) return;
 
     int3 pixel = int3(local, 0);
@@ -27,10 +27,10 @@ void init_c0(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InitC0PushCon
     float2 uv = (float2(local) + 0.5) / float2(size);
     float2 ndc_xy = uv * 2.0 - 1.0;
     float4 clip = float4(ndc_xy, depth, 1.0);
-    float4 world = mul(pc.frame_data.inv_view_proj, clip);
+    float4 world = mul(pc.frame_addr.frame_data.inv_view_proj, clip);
     world.xyz /= world.w;
 
-    float3 distance = abs(world.xyz - pc.frame_data.camera_pos);
+    float3 distance = abs(world.xyz - pc.frame_addr.frame_data.camera_pos);
     float largest = max(distance.x, max(distance.y, distance.z));
     uint lod = uint(ceil(max(log2(largest / pc.settings.base_lod_radius), 0)));
 
@@ -63,7 +63,6 @@ void init_cascades(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InitCas
 struct DebugPushConstant {
     HashTable table;
     DebugRenderer debug;
-    FrameData* frame_data;
     CascadesSettings* settings;
     uint cascade;
 }

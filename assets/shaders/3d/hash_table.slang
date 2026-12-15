@@ -13,6 +13,7 @@ public struct HashTable {
     Atomic<uint32_t>* counter; // used to assign values, reset to 0 every frame
     uint64_t* keys; // index -> key mapping, not atomic meaning you shouldnt insert and get_key at the same time
     uint32_t capacity_mask; // entry count - 1 (where entry count must be a power of 2)
+    uint32_t entry_count;
 
     // https://github.com/markjarzynski/PCG3D/blob/master/pcg3d.hlsl
     uint32_t hash(Key key) {
@@ -41,8 +42,10 @@ public struct HashTable {
 
             if (prev_key == Key::maxValue) { // winner, meaning only one thread gets this bit at once
                 uint32_t prev_counter = counter->add(1);
-                keys[prev_counter] = key;
-                entries[idx].value = prev_counter;
+                if (prev_counter < entry_count) {
+                    keys[prev_counter] = key;
+                    entries[idx].value = prev_counter;
+                }
                 return;
             }
 
@@ -77,6 +80,6 @@ public struct HashTable {
     }
 
     public uint32_t size() {
-        return counter->load();
+        return min(entry_count, counter->load());
     }
 }

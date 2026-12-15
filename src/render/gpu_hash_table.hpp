@@ -16,6 +16,7 @@ public:
     uint64_t counter;
     uint64_t keys;
     uint32_t capacity_mask;
+    uint32_t entry_count;
   };
 
   GpuHashTable(const Device& device, const uint32_t entry_count, const uint32_t load_factor = 2)
@@ -39,21 +40,23 @@ public:
     keys_buffer_.emplace(
         device.get_allocator(), device.get(),
         BufferDesc{}
-            .set_size(sizeof(Entry::key) * count)
+            .set_size(sizeof(Entry::key) * entry_count)
             .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst));
 
     capacity_mask_ = count - 1;
+    entry_count_ = entry_count;
   }
 
   [[nodiscard]] Handle create_handle() const
   {
     if (!entry_buffer_ || !counter_buffer_ || !keys_buffer_)
-      return {.entries = UINT64_MAX, .counter = UINT64_MAX, .keys = UINT64_MAX, .capacity_mask = UINT32_MAX};
+      return {.entries = UINT64_MAX, .counter = UINT64_MAX, .keys = UINT64_MAX, .capacity_mask = 0, .entry_count = 0};
     return {
         .entries = entry_buffer_->device_address().value(),
         .counter = counter_buffer_->device_address().value(),
         .keys = keys_buffer_->device_address().value(),
         .capacity_mask = capacity_mask_,
+        .entry_count = entry_count_,
     };
   }
 
@@ -68,11 +71,13 @@ public:
   [[nodiscard]] const Buffer& get_counter_buffer() const { return *counter_buffer_; }
   [[nodiscard]] const Buffer& get_keys_buffer() const { return *keys_buffer_; }
 
-  [[nodiscard]] uint32_t size() const { return capacity_mask_ + 1; }
+  [[nodiscard]] uint32_t capacity() const { return capacity_mask_ + 1; }
+  [[nodiscard]] uint32_t size() const { return entry_count_; }
 
 private:
   std::optional<Buffer> entry_buffer_;
   std::optional<Buffer> counter_buffer_;
   std::optional<Buffer> keys_buffer_;
   uint32_t capacity_mask_;
+  uint32_t entry_count_;
 };

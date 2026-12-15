@@ -2,9 +2,7 @@ import common_3d;
 import pbr;
 
 struct PushConstant {
-    FrameData* frame_data;
-    CascadedShadows* cascaded_shadows;
-    LightsData* lights_data;
+    FrameAddresses* frame_addr;
     Light* lights;
     GBuffer* g_buffer;
     uint composite_id;
@@ -34,7 +32,7 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uniform PushConstant pc)
     float2 uv = (float2(local) + 0.5) / float2(size);
     float2 ndc_xy = uv * 2.0 - 1.0;
     float4 clip = float4(ndc_xy, depth, 1.0);
-    float4 world = mul(pc.frame_data.inv_view_proj, clip);
+    float4 world = mul(pc.frame_addr.frame_data.inv_view_proj, clip);
     world.xyz /= world.w;
 
     float4 albedo = textures[pc.g_buffer.albedo].Load(pixel);
@@ -51,9 +49,9 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uniform PushConstant pc)
     surface.ao = pbr.b;
     surface.emissive = emissive;
 
-    Shadows shadows = {pc.cascaded_shadows, float2(local)};
-    float3 dir = normalize(pc.frame_data.camera_pos - surface.position);
-    float3 color = shade(surface, dir, pc.frame_data, pc.lights_data, pc.lights, RasterBRDF(), shadows);
+    Shadows shadows = {pc.frame_addr.cascaded_shadows, float2(local)};
+    float3 dir = normalize(pc.frame_addr.frame_data.camera_pos - surface.position);
+    float3 color = shade(surface, dir, pc.frame_addr.frame_data, pc.frame_addr.lights_data, pc.lights, RasterBRDF(), shadows);
 
     img.Store(local, float4(color, 1.0));
 }

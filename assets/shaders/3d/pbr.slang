@@ -1,18 +1,6 @@
 module pbr;
 import common_3d;
 
-public struct LightsData {
-    public float4x4 spot_shadow_view_proj[4];
-    public float4 spot_params[4];
-    public uint point_lights_base;
-    public uint spot_lights_base;
-    public uint point_light_count;
-    public uint spot_light_count;
-    public uint point_shadow_count;
-    public uint spot_shadow_count;
-    public float2 shadow_near;
-}
-
 public struct Light {
     public float3 position;
     public float inv_range;

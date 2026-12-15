@@ -33,7 +33,7 @@ namespace {
 
   struct InitC0PushConstant {
     GpuHashTable::Handle table;
-    uint64_t frame_data;
+    uint64_t frame_addr;
     uint64_t settings;
     uint64_t g_buffer;
   };
@@ -71,17 +71,16 @@ namespace {
 
   struct RayGenPushConstant {
     GpuHashTable::Handle table;
-    uint64_t frame_data;
+    uint64_t frame_addr;
     uint64_t settings;
-    uint64_t lights_data;
     uint64_t lights;
-    uint64_t cascaded_shadows;
     uint64_t offsets;
     uint64_t tlas_address;
     uint64_t geometries;
     uint64_t scene_geometry;
     uint64_t materials;
     uint64_t g_buffer;
+    uint64_t ray_hit;
     uint32_t textures_id;
     uint32_t samplers_id;
   };
@@ -96,30 +95,27 @@ namespace {
   struct ProbesDebugPushConstant {
     GpuHashTable::Handle table;
     DebugRenderer debug;
-    uint64_t frame_data;
     uint64_t settings;
     uint32_t cascade;
   };
 
   struct CountC0RaysPushConstant {
     GpuHashTable::Handle table;
-    uint64_t frame_data;
+    uint64_t frame_addr;
     uint64_t settings;
     uint64_t num_rays;
     uint64_t g_buffer;
   };
 
   struct CompositePushConstant {
-    uint64_t frame_data;
-    uint64_t cascades;
-    uint64_t lights_data;
+    uint64_t frame_addr;
     uint64_t lights;
     uint64_t g_buffer;
     uint32_t composite_id;
   };
 
   struct ProbeShadingPushConstant {
-    uint64_t frame_data;
+    uint64_t frame_addr;
     uint64_t settings;
     uint64_t g_buffer;
     uint32_t composite_id;
@@ -160,6 +156,13 @@ namespace {
     uint64_t vertices;
   };
 
+  struct alignas(16) RayHit {
+    [[maybe_unused]] glm::ivec4 probe;
+    [[maybe_unused]] glm::vec3 radiance;
+    [[maybe_unused]] uint32_t cascade;
+    [[maybe_unused]] glm::vec2 dir;
+  };
+
   enum TextureDescriptors {
     AlbedoTexture = 0,
     NormalTexture,
@@ -184,7 +187,7 @@ namespace {
   };
 
   namespace CullFlags {
-    constexpr uint32_t None = 0;
+    [[maybe_unused]] constexpr uint32_t None = 0;
     constexpr uint32_t Frustum = 1U << 0;
     constexpr uint32_t Near = 1U << 1;
   } // namespace CullFlags
@@ -209,6 +212,7 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
   create_buffers();
   create_tlas();
   create_render_targets(create_info.initial_extent);
+  create_ray_hit_buffer(create_info.initial_extent);
   create_shadow_images();
   create_sampler();
   create_pipelines(create_info);
@@ -226,6 +230,7 @@ void Renderer3D::render(RenderInfo info)
   if (needs_recreate_ || extent != swapchain_.extent()) {
     device_.get().waitIdle();
     create_render_targets(extent);
+    create_ray_hit_buffer(extent);
   }
 
   if (!begin_frame(extent)) {
@@ -498,7 +503,8 @@ void Renderer3D::compile()
 
   {
     auto& pass_builder = graph.add_compute_pass("Generate Rays")
-                             .set_buffer_transfer_dst({.resource = {.id = cascades_->get_ray_offsets_id()}})
+                             .set_storage_buffer_read({.resource = {.id = cascades_->get_ray_offsets_id()}})
+                             .set_buffer_transfer_dst({.resource = {.id = ray_hit_buffer_id_}})
                              .set_image_read({.resource = {.id = depth_id_}})
                              .set_image_read({.resource = {.id = normal_id_}})
                              .set_acceleration_structure_build_read({.resource = {.id = tlas_id_}})
@@ -735,8 +741,7 @@ void Renderer3D::init_c0_pass(vk::CommandBuffer cmd)
   const auto handle = table.create_handle();
   const InitC0PushConstant push_constant{
       .table = handle,
-      .frame_data =
-          frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
+      .frame_addr = frame_addr_buffer_->device_address().value() + frame_addr_size_ * current_frame_,
       .settings = cascades_->get_settings_buffer(),
       .g_buffer = g_buffer_textures_buffer_->device_address().value(),
   };
@@ -862,8 +867,7 @@ void Renderer3D::count_rays_pass(vk::CommandBuffer cmd)
   {
     const CountC0RaysPushConstant push_constant{
         .table = tables[0].create_handle(),
-        .frame_data =
-            frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
+        .frame_addr = frame_addr_buffer_->device_address().value() + frame_addr_size_ * current_frame_,
         .settings = cascades_->get_settings_buffer(),
         .num_rays = cascades_->get_num_rays_address(0),
         .g_buffer = g_buffer_textures_buffer_->device_address().value(),
@@ -971,24 +975,27 @@ void Renderer3D::ray_offsets_pass(vk::CommandBuffer cmd)
 
 void Renderer3D::gen_rays_pass(vk::CommandBuffer cmd)
 {
+  cmd.fillBuffer(ray_hit_buffer_->buffer(), 0, vk::WholeSize, 0);
+
+  transfer_barrier(cmd);
+  context_.update_resource_tracked_state(ray_hit_buffer_id_,
+                                         {VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+
   cmd.bindPipeline(vk::PipelineBindPoint::eCompute, gen_rays_pipeline_.get());
 
   const RayGenPushConstant push_constant{
       .table = cascades_->get_hash_tables()[0].create_handle(),
-      .frame_data =
-          frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
+      .frame_addr = frame_addr_buffer_->device_address().value() + frame_addr_size_ * current_frame_,
       .settings = cascades_->get_settings_buffer(),
-      .lights_data =
-          frame_info_buffer_->device_address().value() + lights_data_base_ + sizeof(LightsData) * current_frame_,
       .lights = lights_buffer_->device_address().value(),
-      .cascaded_shadows =
-          frame_info_buffer_->device_address().value() + cascades_base_ + sizeof(CascadedShadows) * current_frame_,
       .offsets = cascades_->get_ray_offsets_address(0),
       .tlas_address = tlas_addresses_[current_frame_],
-      .geometries = geometries_buffer_->device_address().value(),
+      .geometries = geometries_buffer_->device_address().value() + geometries_size_ * current_frame_,
       .scene_geometry = scene_geometry_buffer_->device_address().value(),
       .materials = material_buffer_->device_address().value(),
       .g_buffer = g_buffer_textures_buffer_->device_address().value(),
+      .ray_hit = ray_hit_buffer_->device_address().value(),
       .textures_id = Textures,
       .samplers_id = TextureSamplers,
   };
@@ -1013,8 +1020,6 @@ void Renderer3D::probes_debug_pass(vk::CommandBuffer cmd)
                 .line_counter = line_counter_buffer_->device_address().value(),
                 .line_draw_cmds = line_draw_cmd_buffer_->device_address().value(),
                 .max_lines = max_debug_lines},
-      .frame_data =
-          frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
       .settings = cascades_->get_settings_buffer(),
       .cascade = 0,
   };
@@ -1099,12 +1104,7 @@ void Renderer3D::composite_pass(vk::CommandBuffer cmd) const
   cmd.bindPipeline(vk::PipelineBindPoint::eCompute, composite_pipeline_.get());
 
   const CompositePushConstant push_constant{
-      .frame_data =
-          frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
-      .cascades =
-          frame_info_buffer_->device_address().value() + cascades_base_ + sizeof(CascadedShadows) * current_frame_,
-      .lights_data =
-          frame_info_buffer_->device_address().value() + lights_data_base_ + sizeof(LightsData) * current_frame_,
+      .frame_addr = frame_addr_buffer_->device_address().value() + frame_addr_size_ * current_frame_,
       .lights = lights_buffer_->device_address().value(),
       .g_buffer = g_buffer_textures_buffer_->device_address().value(),
       .composite_id = CompositeImage,
@@ -1123,8 +1123,7 @@ void Renderer3D::probe_shading_pass(vk::CommandBuffer cmd) const
   cmd.bindPipeline(vk::PipelineBindPoint::eCompute, probe_shading_pipeline_.get());
 
   const ProbeShadingPushConstant push_constant{
-      .frame_data =
-          frame_info_buffer_->device_address().value() + frame_data_base_ + sizeof(FrameData) * current_frame_,
+      .frame_addr = frame_addr_buffer_->device_address().value() + frame_addr_size_ * current_frame_,
       .settings = cascades_->get_settings_buffer(),
       .g_buffer = g_buffer_textures_buffer_->device_address().value(),
       .composite_id = CompositeImage,
@@ -1657,6 +1656,23 @@ void Renderer3D::create_render_targets(const vk::Extent2D extent)
   }
 }
 
+void Renderer3D::create_ray_hit_buffer(const vk::Extent2D extent)
+{
+  ray_hit_buffer_.emplace(
+      device_.get_allocator(), device_.get(),
+      BufferDesc{}
+          .set_size(sizeof(RayHit) * extent.width * extent.height)
+          .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst)
+          .set_debug_name("Ray hit buffer"));
+  if (ray_hit_buffer_id_) {
+    context_.update_buffer(ray_hit_buffer_id_, {ray_hit_buffer_->size(), fwrk::PhysicalState::Undefined},
+                           ray_hit_buffer_->buffer());
+  } else {
+    ray_hit_buffer_id_ =
+        context_.import_buffer({ray_hit_buffer_->size(), fwrk::PhysicalState::Undefined}, ray_hit_buffer_->buffer());
+  }
+}
+
 void Renderer3D::create_buffers()
 {
   constexpr auto indirect_size = sizeof(vk::DrawIndexedIndirectCommand) * max_geometries;
@@ -1736,10 +1752,6 @@ void Renderer3D::create_buffers()
       fwrk::BufferImportInfo{.size = line_counter_buffer_->size(), .state = fwrk::PhysicalState::Undefined},
       line_counter_buffer_->buffer());
 
-  frame_data_base_ = static_cast<vk::DeviceSize>(0);
-  cascades_base_ = sizeof(FrameData) * frames_in_flight;
-  lights_data_base_ = cascades_base_ + sizeof(CascadedShadows) * frames_in_flight;
-
   g_buffer_textures_buffer_.emplace(
       device_.get_allocator(), device_.get(),
       BufferDesc{}
@@ -1763,13 +1775,35 @@ void Renderer3D::create_buffers()
     cmd.updateBuffer(g_buffer_textures_buffer_->buffer(), 0, sizeof(GBufferTextures), &textures);
   });
 
+  frame_data_base_ = static_cast<vk::DeviceSize>(0);
+  cascades_base_ = sizeof(FrameData) * frames_in_flight;
+  lights_data_base_ = cascades_base_ + sizeof(CascadedShadows) * frames_in_flight;
+
   frame_info_buffer_.emplace(
       device_.get_allocator(), device_.get(),
       BufferDesc{}
           .set_size((sizeof(FrameData) + sizeof(CascadedShadows) + sizeof(LightsData)) * frames_in_flight)
           .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress)
           .set_allocate_flags(VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT)
-          .set_debug_name("Frame info buffers"));
+          .set_debug_name("Frame info data buffers"));
+
+  frame_addr_size_ = sizeof(uint64_t) * 3;
+  frame_addr_buffer_.emplace(
+      device_.get_allocator(), device_.get(),
+      BufferDesc{}
+          .set_size(frame_addr_size_ * frames_in_flight)
+          .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst)
+          .set_debug_name("Frame info buffer"));
+
+  immediate_.submit([&](vk::CommandBuffer cmd) {
+    const auto address = frame_info_buffer_->device_address().value();
+    for (uint32_t i = 0; i < frames_in_flight; i++) {
+      std::array frame_info{address + frame_data_base_ + sizeof(FrameData) * i,
+                            address + cascades_base_ + sizeof(CascadedShadows) * i,
+                            address + lights_data_base_ + sizeof(LightsData) * i};
+      cmd.updateBuffer(frame_addr_buffer_->buffer(), frame_addr_size_ * i, frame_addr_size_, frame_info.data());
+    }
+  });
 }
 
 void Renderer3D::create_tlas()

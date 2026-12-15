@@ -57,6 +57,7 @@ public struct CascadesSettings {
     public uint32_t base_probes;
     public float base_spacing;
     public float base_lod_radius;
+    public uint32_t base_dirs;
 }
 
 public struct Material {
@@ -120,6 +121,24 @@ public struct Surface {
     public float3 emissive;
 }
 
+public struct LightsData {
+    public float4x4 spot_shadow_view_proj[4];
+    public float4 spot_params[4];
+    public uint point_lights_base;
+    public uint spot_lights_base;
+    public uint point_light_count;
+    public uint spot_light_count;
+    public uint point_shadow_count;
+    public uint spot_shadow_count;
+    public float2 shadow_near;
+}
+
+public struct FrameAddresses {
+    public FrameData* frame_data;
+    public CascadedShadows* cascaded_shadows;
+    public LightsData* lights_data;
+}
+
 public float3 id_to_color(uint id) {
     float h = (id * 2654435769u) * (1.0 / (float(uint32_t::maxValue) + 1.0));
     return saturate(abs(frac(h + float3(0, 2, 1) / 3.0) * 6.0 - 3.0) - 1.0) * 0.8 + 0.15;
@@ -171,4 +190,11 @@ public float3 decode_dir(float2 uv) {
     float r_sq = 1.0 - (z * z);
     float r = r_sq > 0.0 ? sqrt(r_sq) : 0.0;
     return float3(r * cos(phi), r * sin(phi), z);
+}
+
+public float2 encode_dir(float3 dir) {
+    return float2(
+        frac(atan2(dir.y, dir.x) / (2.0 * PI)),
+        (dir.z + 1.0) / 2.0
+    );
 }
