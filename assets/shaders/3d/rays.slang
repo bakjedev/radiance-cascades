@@ -230,26 +230,40 @@ struct SceneGeometry {
 }
 
 struct RayHit {
-    int4 probe;
     float3 radiance;
-    uint cascade;
+    uint probe;
     float2 dir;
+    uint cascade;
+    uint pad;
+}
+
+struct Ray {
+    float3 origin;
+    uint probe;
+    float3 direction;
+    uint pixel_lod; // x: 14, y: 14, lod: 4
+}
+
+uint pack_pixel_lod(uint2 pixel, uint lod) {
+    return pixel.x | (pixel.y << 14) | (lod << 28);
+}
+
+uint2 unpack_pixel(uint packed) {
+    return uint2(packed & 0x3FFF, (packed >> 14) & 0x3FFF); // 0x3FFF == max number with 14 bits
+}
+
+uint unpack_lod(uint packed) {
+    return packed >> 28;
 }
 
 struct RayGenPushConstant {
     HashTable table;
     FrameAddresses* frame_addr;
     CascadesSettings* settings;
-    Light* lights;
     Atomic<uint>* offsets;
-    uint64_t tlas_address;
-    Geometry* geometries;
-    SceneGeometry* scene_geometry;
-    Material* materials;
     GBuffer* g_buffer;
-    RayHit* ray_hit;
-    uint textures_id;
-    uint samplers_id;
+    Ray* ray_desc;
+    Atomic<uint>* ray_count;
 }
 
 [shader("compute")]
@@ -279,8 +293,7 @@ void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushCo
     uint lod = uint(ceil(max(log2(largest / pc.settings.base_lod_radius), 0)));
 
     float spacing = calculate_spacing(pc.settings.base_spacing, 0, lod);
-    int4 probe = int4(quantize(world.xyz, spacing), lod);
-    Key key = encode_probe(probe.xyz, probe.w);
+    Key key = encode_probe(quantize(world.xyz, spacing), lod);
 
     uint32_t index = pc.table.get(key);
     if (index == uint32_t::maxValue) return;
@@ -290,16 +303,68 @@ void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushCo
     float3 dir = decode_dir(r2);
     dir = dot(dir, normal) < 0.0 ? -dir : dir;
 
+    Ray ray;
+    ray.origin = world.xyz + (camera_pos - world.xyz) * 0.0001; // anti self intersection
+    ray.direction = dir;
+    ray.pixel_lod = pack_pixel_lod(local, lod);
+    ray.probe = index;
+
+    uint slot = pc.ray_count.add(1);
+    pc.ray_desc[slot] = ray;
+}
+
+public static const uint RAY_GROUP = 64;
+
+struct RayIndirectPushConstant {
+    DispatchCommand* command;
+}
+
+[shader("compute")]
+[numthreads(1)]
+void set_ray_indirect(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayIndirectPushConstant pc) {
+    uint groups = (pc.command.count + RAY_GROUP - 1) / RAY_GROUP;
+    pc.command.x = min(groups, 65535u);
+    pc.command.y = 1;
+    pc.command.z = 1;
+}
+
+
+struct TracePushConstant {
+    DispatchCommand* command;
+    Ray* ray_desc;
+    FrameAddresses* frame_addr;
+    CascadesSettings* settings;
+    Light* lights;
+    uint64_t tlas_address;
+    Geometry* geometries;
+    SceneGeometry* scene_geometry;
+    Material* materials;
+    RayHit* ray_hit;
+    uint textures_id;
+    uint samplers_id;
+}
+
+[shader("compute")]
+[numthreads(RAY_GROUP)]
+void trace(uint3 dispatchThreadID : SV_DispatchThreadID, uniform TracePushConstant pc) {
+    uint index = dispatchThreadID.x;
+    if (index >= pc.command.count) return;
+    Ray ray = pc.ray_desc[index];
+    uint2 pixel = unpack_pixel(ray.pixel_lod);
+    uint lod = unpack_lod(ray.pixel_lod);
+
+    float spacing = calculate_spacing(pc.settings.base_spacing, 0, lod);
+
     RaytracingAccelerationStructure tlas = RaytracingAccelerationStructure(pc.tlas_address);
 
-    RayDesc ray;
-    ray.Origin = world.xyz + (camera_pos - world.xyz) * 0.0001; // anti self intersection
-    ray.Direction = dir;
-    ray.TMin = 0.0;
-    ray.TMax = asfloat(0x7F7FFFFF); // massive
+    RayDesc desc;
+    desc.Origin = ray.origin;
+    desc.Direction = ray.direction;
+    desc.TMin = 0.0;
+    desc.TMax = asfloat(0x7F7FFFFF); // massive
 
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE> query;
-    query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
+    query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, desc);
 
     while (query.Proceed()) {}
 
@@ -346,8 +411,8 @@ void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushCo
         attributes.tangent = float4(normalize(mul(o2w3, tangent.xyz)), ((tangent.w < 0.0) != mirrored) ? -1.0 : 1.0);
 
         Surface surface = create_surface(attributes, RaySurfaceSampler(pc.textures_id, pc.samplers_id));
-        Shadows shadows = {pc.frame_addr.cascaded_shadows, float2(local)};
-        radiance = shade(surface, -dir, pc.frame_addr.frame_data, pc.frame_addr.lights_data, pc.lights, TraceBRDF(), shadows);
+        Shadows shadows = {pc.frame_addr.cascaded_shadows, float2(pixel)};
+        radiance = shade(surface, -ray.direction, pc.frame_addr.frame_data, pc.frame_addr.lights_data, pc.lights, TraceBRDF(), shadows);
 
         // length of c0 interval in cells
         float len = sqrt(float(pc.settings.base_dirs) / (4.0 * PI));
@@ -360,11 +425,9 @@ void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushCo
         cascade = last_cascade;
     }
 
-    uint pixel_index = local.y * pc.frame_addr.frame_data.window_width + local.x;
-    RayHit* hit = pc.ray_hit + pixel_index;
-
+    RayHit* hit = pc.ray_hit + index;
     hit.radiance = radiance;
-    hit.probe = probe;
+    hit.probe = ray.probe;
     hit.cascade = cascade;
-    hit.dir = encode_dir(dir);
+    hit.dir = encode_dir(ray.direction);
 }
