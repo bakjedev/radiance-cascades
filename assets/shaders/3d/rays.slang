@@ -273,7 +273,8 @@ void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushCo
     float2 normal_encoded = textures[pc.g_buffer.normal].Load(pixel).xy;
     float3 normal = oct_decode(normal_encoded);
 
-    float3 distance = abs(world.xyz - pc.frame_addr.frame_data.camera_pos);
+    float3 camera_pos = pc.frame_addr.frame_data.camera_pos;
+    float3 distance = abs(world.xyz - camera_pos);
     float largest = max(distance.x, max(distance.y, distance.z));
     uint lod = uint(ceil(max(log2(largest / pc.settings.base_lod_radius), 0)));
 
@@ -292,9 +293,9 @@ void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushCo
     RaytracingAccelerationStructure tlas = RaytracingAccelerationStructure(pc.tlas_address);
 
     RayDesc ray;
-    ray.Origin = world.xyz;
+    ray.Origin = world.xyz + (camera_pos - world.xyz) * 0.0001; // anti self intersection
     ray.Direction = dir;
-    ray.TMin = 0.1;
+    ray.TMin = 0.0;
     ray.TMax = asfloat(0x7F7FFFFF); // massive
 
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE> query;
