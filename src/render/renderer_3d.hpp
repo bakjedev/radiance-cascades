@@ -264,10 +264,6 @@ private:
 
   std::optional<Buffer> lights_buffer_;
 
-  std::optional<Buffer> ray_desc_buffer_;
-  fwrk::ResourceID ray_desc_buffer_id_;
-  std::optional<Buffer> ray_indirect_buffer_;
-  fwrk::ResourceID ray_indirect_buffer_id_;
   std::optional<Buffer> ray_hit_buffer_;
   fwrk::ResourceID ray_hit_buffer_id_;
 
@@ -300,8 +296,6 @@ private:
   vk::UniquePipeline ray_offsets_top_pipeline_;
   vk::UniquePipeline ray_offsets_pipeline_;
   vk::UniquePipeline gen_rays_pipeline_;
-  vk::UniquePipeline ray_indirect_pipeline_;
-  vk::UniquePipeline trace_rays_pipeline_;
 
   vk::UniqueShaderModule composite_shader_module_;
   vk::UniquePipeline composite_pipeline_;
@@ -378,7 +372,6 @@ private:
   void count_rays_pass(vk::CommandBuffer cmd);
   void ray_offsets_pass(vk::CommandBuffer cmd);
   void gen_rays_pass(vk::CommandBuffer cmd);
-  void trace_rays_pass(vk::CommandBuffer cmd);
   void probes_debug_pass(vk::CommandBuffer cmd);
   void composite_pass(vk::CommandBuffer cmd) const;
   void probe_shading_pass(vk::CommandBuffer cmd) const;
@@ -403,7 +396,7 @@ private:
 
   void create_render_targets(vk::Extent2D extent);
 
-  void create_ray_buffers(vk::Extent2D extent);
+  void create_ray_hit_buffer(vk::Extent2D extent);
 
   void create_buffers();
 

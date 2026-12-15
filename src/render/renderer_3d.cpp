@@ -73,26 +73,13 @@ namespace {
     GpuHashTable::Handle table;
     uint64_t frame_addr;
     uint64_t settings;
-    uint64_t offsets;
-    uint64_t g_buffer;
-    uint64_t ray_desc;
-    uint64_t ray_count;
-  };
-
-  struct RayIndirectPushConstant {
-    uint64_t command;
-  };
-
-  struct TraceRaysPushConstant {
-    uint64_t command;
-    uint64_t ray_desc;
-    uint64_t frame_addr;
-    uint64_t settings;
     uint64_t lights;
+    uint64_t offsets;
     uint64_t tlas_address;
     uint64_t geometries;
     uint64_t scene_geometry;
     uint64_t materials;
+    uint64_t g_buffer;
     uint64_t ray_hit;
     uint32_t textures_id;
     uint32_t samplers_id;
@@ -226,7 +213,7 @@ Renderer3D::Renderer3D(const RendererCreateInfo& create_info) : RenderBackend(cr
   create_buffers();
   create_tlas();
   create_render_targets(create_info.initial_extent);
-  create_ray_buffers(create_info.initial_extent);
+  create_ray_hit_buffer(create_info.initial_extent);
   create_shadow_images();
   create_sampler();
   create_pipelines(create_info);
@@ -244,7 +231,7 @@ void Renderer3D::render(RenderInfo info)
   if (needs_recreate_ || extent != swapchain_.extent()) {
     device_.get().waitIdle();
     create_render_targets(extent);
-    create_ray_buffers(extent);
+    create_ray_hit_buffer(extent);
   }
 
   if (!begin_frame(extent)) {
@@ -517,24 +504,17 @@ void Renderer3D::compile()
 
   {
     auto& pass_builder = graph.add_compute_pass("Generate Rays")
-                             .set_storage_buffer_write({.resource = {.id = cascades_->get_ray_offsets_id()}})
-                             .set_buffer_transfer_dst({.resource = {.id = ray_indirect_buffer_id_}})
-                             .set_storage_buffer_write({.resource = {.id = ray_desc_buffer_id_}})
+                             .set_storage_buffer_read({.resource = {.id = cascades_->get_ray_offsets_id()}})
+                             .set_buffer_transfer_dst({.resource = {.id = ray_hit_buffer_id_}})
                              .set_image_read({.resource = {.id = depth_id_}})
                              .set_image_read({.resource = {.id = normal_id_}})
+                             .set_acceleration_structure_build_read({.resource = {.id = tlas_id_}})
                              .set_execute([this](vk::CommandBuffer cmd) { gen_rays_pass(cmd); });
 
     for (const auto& ids: cascades_->get_hash_tables_ids()) {
       pass_builder.set_storage_buffer_read({.resource = {.id = ids.entries}});
     }
   }
-
-  graph.add_compute_pass("Trace rays")
-      .set_acceleration_structure_build_read({.resource = {.id = tlas_id_}})
-      .set_indirect_buffer_input({.resource = {.id = ray_indirect_buffer_id_}})
-      .set_storage_buffer_write({.resource = {.id = ray_hit_buffer_id_}})
-      .set_storage_buffer_read({.resource = {.id = ray_desc_buffer_id_}})
-      .set_execute([this](vk::CommandBuffer cmd) { trace_rays_pass(cmd); });
 
   if (config_.debug.show_probes) {
     auto& pass_builder = graph.add_compute_pass("Create probe debug")
@@ -996,80 +976,37 @@ void Renderer3D::ray_offsets_pass(vk::CommandBuffer cmd)
 
 void Renderer3D::gen_rays_pass(vk::CommandBuffer cmd)
 {
-  cmd.fillBuffer(ray_indirect_buffer_->buffer(), 0, vk::WholeSize, 0);
+  cmd.fillBuffer(ray_hit_buffer_->buffer(), 0, vk::WholeSize, 0);
 
   transfer_barrier(cmd);
+  context_.update_resource_tracked_state(ray_hit_buffer_id_,
+                                         {VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
 
   cmd.bindPipeline(vk::PipelineBindPoint::eCompute, gen_rays_pipeline_.get());
 
-  {
-    const RayGenPushConstant push_constant{
-        .table = cascades_->get_hash_tables()[0].create_handle(),
-        .frame_addr = frame_addr_buffer_->device_address().value() + frame_addr_size_ * current_frame_,
-        .settings = cascades_->get_settings_buffer(),
-        .offsets = cascades_->get_ray_offsets_address(0),
-        .g_buffer = g_buffer_textures_buffer_->device_address().value(),
-        .ray_desc = ray_desc_buffer_->device_address().value(),
-        .ray_count = ray_indirect_buffer_->device_address().value() + sizeof(uint32_t) * 3,
-    };
-
-    cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(RayGenPushConstant),
-                      &push_constant);
-  }
-
-  const uint32_t gx = (info_.window_size.first + 7) / 8;
-  const uint32_t gy = (info_.window_size.second + 7) / 8;
-  cmd.dispatch(gx, gy, 1);
-
-  constexpr vk::MemoryBarrier2 barrier{
-      vk::PipelineStageFlagBits2::eComputeShader,
-      vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
-      vk::PipelineStageFlagBits2::eComputeShader,
-      vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
-  };
-  cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(barrier));
-
-  cmd.bindPipeline(vk::PipelineBindPoint::eCompute, ray_indirect_pipeline_.get());
-
-  {
-    const RayIndirectPushConstant push_constant{
-        .command = ray_indirect_buffer_->device_address().value(),
-    };
-
-    cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(RayIndirectPushConstant),
-                      &push_constant);
-  }
-
-  cmd.dispatch(1, 1, 1);
-
-  context_.update_resource_tracked_state(ray_indirect_buffer_id_,
-                                         {VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
-}
-
-void Renderer3D::trace_rays_pass(vk::CommandBuffer cmd)
-{
-  cmd.bindPipeline(vk::PipelineBindPoint::eCompute, trace_rays_pipeline_.get());
-
-  const TraceRaysPushConstant push_constant{
-      .command = ray_indirect_buffer_->device_address().value(),
-      .ray_desc = ray_desc_buffer_->device_address().value(),
+  const RayGenPushConstant push_constant{
+      .table = cascades_->get_hash_tables()[0].create_handle(),
       .frame_addr = frame_addr_buffer_->device_address().value() + frame_addr_size_ * current_frame_,
       .settings = cascades_->get_settings_buffer(),
       .lights = lights_buffer_->device_address().value(),
+      .offsets = cascades_->get_ray_offsets_address(0),
       .tlas_address = tlas_addresses_[current_frame_],
       .geometries = geometries_buffer_->device_address().value() + geometries_size_ * current_frame_,
       .scene_geometry = scene_geometry_buffer_->device_address().value(),
       .materials = material_buffer_->device_address().value(),
+      .g_buffer = g_buffer_textures_buffer_->device_address().value(),
       .ray_hit = ray_hit_buffer_->device_address().value(),
       .textures_id = Textures,
       .samplers_id = TextureSamplers,
   };
 
-  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(TraceRaysPushConstant),
+  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(RayGenPushConstant),
                     &push_constant);
 
-  cmd.dispatchIndirect(ray_indirect_buffer_->buffer(), 0);
+  const uint32_t gx = (info_.window_size.first + 7) / 8;
+  const uint32_t gy = (info_.window_size.second + 7) / 8;
+  cmd.dispatch(gx, gy, 1);
 }
 
 void Renderer3D::probes_debug_pass(vk::CommandBuffer cmd)
@@ -1720,38 +1657,8 @@ void Renderer3D::create_render_targets(const vk::Extent2D extent)
   }
 }
 
-void Renderer3D::create_ray_buffers(const vk::Extent2D extent)
+void Renderer3D::create_ray_hit_buffer(const vk::Extent2D extent)
 {
-  ray_desc_buffer_.emplace(device_.get_allocator(), device_.get(),
-                           BufferDesc{}
-                               .set_size(sizeof(float) * 8 * extent.width * extent.height)
-                               .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress)
-                               .set_debug_name("Ray Desc buffer"));
-  if (ray_desc_buffer_id_) {
-    context_.update_buffer(ray_desc_buffer_id_, {ray_desc_buffer_->size(), fwrk::PhysicalState::Undefined},
-                           ray_desc_buffer_->buffer());
-  } else {
-    ray_desc_buffer_id_ =
-        context_.import_buffer({ray_desc_buffer_->size(), fwrk::PhysicalState::Undefined}, ray_desc_buffer_->buffer());
-  }
-
-  ray_indirect_buffer_.emplace(
-      device_.get_allocator(), device_.get(),
-      BufferDesc{}
-          .set_size(sizeof(vk::DispatchIndirectCommand) + sizeof(uint32_t))
-          .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eIndirectBuffer |
-                     vk::BufferUsageFlagBits::eTransferDst)
-          .set_debug_name("Ray indirect buffer"));
-  if (ray_indirect_buffer_id_) {
-    context_.update_buffer(ray_indirect_buffer_id_,
-                           {.size = ray_indirect_buffer_->size(), .state = fwrk::PhysicalState::Undefined},
-                           ray_indirect_buffer_->buffer());
-  } else {
-    ray_indirect_buffer_id_ =
-        context_.import_buffer({.size = ray_indirect_buffer_->size(), .state = fwrk::PhysicalState::Undefined},
-                               ray_indirect_buffer_->buffer());
-  }
-
   ray_hit_buffer_.emplace(
       device_.get_allocator(), device_.get(),
       BufferDesc{}
@@ -2191,32 +2098,6 @@ void Renderer3D::create_pipelines(const RendererCreateInfo& create_info)
 
       debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(gen_rays_pipeline_.get()),
                                       "Gen Rays Pipeline");
-    }
-
-    {
-      const ComputePipelineDesc ray_indirect_pipeline_desc{
-          .module = rays_shader_module_.get(),
-          .entry = "set_ray_indirect",
-          .layout = pipeline_layout_.get(),
-      };
-
-      ray_indirect_pipeline_ = create_compute_pipeline(device_.get(), ray_indirect_pipeline_desc);
-
-      debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(ray_indirect_pipeline_.get()),
-                                      "Ray indirect pipeline");
-    }
-
-    {
-      const ComputePipelineDesc trace_rays_pipeline_desc{
-          .module = rays_shader_module_.get(),
-          .entry = "trace",
-          .layout = pipeline_layout_.get(),
-      };
-
-      trace_rays_pipeline_ = create_compute_pipeline(device_.get(), trace_rays_pipeline_desc);
-
-      debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(trace_rays_pipeline_.get()),
-                                      "Trace rays indirect pipeline");
     }
   }
 
