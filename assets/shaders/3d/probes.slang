@@ -24,15 +24,9 @@ void init_c0(uint3 dispatchThreadID : SV_DispatchThreadID, uniform InitC0PushCon
 
     if (depth == 0.0) return;
 
-    float2 uv = (float2(local) + 0.5) / float2(size);
-    float2 ndc_xy = uv * 2.0 - 1.0;
-    float4 clip = float4(ndc_xy, depth, 1.0);
-    float4 world = mul(pc.frame_addr.frame_data.inv_view_proj, clip);
-    world.xyz /= world.w;
+    float4 world = get_world_from_depth(depth, pc.frame_addr.frame_data.inv_view_proj, local, size);
 
-    float3 distance = abs(world.xyz - pc.frame_addr.frame_data.camera_pos);
-    float largest = max(distance.x, max(distance.y, distance.z));
-    uint lod = uint(ceil(max(log2(largest / pc.settings.base_lod_radius), 0)));
+    uint lod = get_lod(world.xyz, pc.frame_addr.frame_data.camera_pos, pc.settings.base_lod_radius);
 
     float spacing = calculate_spacing(pc.settings.base_spacing, 0, lod);
     Key key = encode_probe(quantize(world.xyz, spacing), lod);

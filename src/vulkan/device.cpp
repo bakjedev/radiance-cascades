@@ -31,9 +31,12 @@ bool Device::is_device_suitable(const vk::PhysicalDevice& device)
   }
 
   auto available_extensions = device.enumerateDeviceExtensionProperties();
-  constexpr std::array required_extensions = {vk::KHRSwapchainExtensionName, vk::EXTMemoryBudgetExtensionName,
-                                              vk::KHRAccelerationStructureExtensionName, vk::KHRRayQueryExtensionName,
-                                              vk::KHRDeferredHostOperationsExtensionName};
+  constexpr std::array required_extensions = {vk::KHRSwapchainExtensionName,
+                                              vk::EXTMemoryBudgetExtensionName,
+                                              vk::KHRAccelerationStructureExtensionName,
+                                              vk::KHRRayQueryExtensionName,
+                                              vk::KHRDeferredHostOperationsExtensionName,
+                                              vk::EXTShaderAtomicFloatExtensionName};
   const bool all_extensions_supported =
       std::ranges::all_of(required_extensions, [&](const std::string_view required_name) {
         return std::ranges::any_of(available_extensions, [&](const vk::ExtensionProperties& prop) {
@@ -47,7 +50,8 @@ bool Device::is_device_suitable(const vk::PhysicalDevice& device)
   const auto features =
       device.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
                           vk::PhysicalDeviceVulkan12Features, vk::PhysicalDeviceVulkan13Features,
-                          vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR>();
+                          vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR,
+                          vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT>();
 
   if (!features.get<vk::PhysicalDeviceVulkan13Features>().dynamicRendering ||
       !features.get<vk::PhysicalDeviceVulkan13Features>().synchronization2) {
@@ -90,6 +94,11 @@ bool Device::is_device_suitable(const vk::PhysicalDevice& device)
   }
 
   if (!features.get<vk::PhysicalDeviceRayQueryFeaturesKHR>().rayQuery) {
+    return false;
+  }
+
+  if (!features.get<vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT>().shaderSharedFloat32Atomics ||
+      !features.get<vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT>().shaderSharedFloat32AtomicAdd) {
     return false;
   }
 
@@ -140,13 +149,17 @@ void Device::create_device()
   vk::DeviceQueueCreateInfo queue_create_info{};
   queue_create_info.setQueueFamilyIndex(*queue_family_indices_.graphics).setQueuePriorities(queue_priority);
 
-  const std::vector device_extensions = {vk::KHRSwapchainExtensionName, vk::EXTMemoryBudgetExtensionName,
-                                         vk::KHRAccelerationStructureExtensionName, vk::KHRRayQueryExtensionName,
-                                         vk::KHRDeferredHostOperationsExtensionName};
+  const std::vector device_extensions = {vk::KHRSwapchainExtensionName,
+                                         vk::EXTMemoryBudgetExtensionName,
+                                         vk::KHRAccelerationStructureExtensionName,
+                                         vk::KHRRayQueryExtensionName,
+                                         vk::KHRDeferredHostOperationsExtensionName,
+                                         vk::EXTShaderAtomicFloatExtensionName};
 
   vk::StructureChain<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
                      vk::PhysicalDeviceVulkan12Features, vk::PhysicalDeviceVulkan13Features,
-                     vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR>
+                     vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR,
+                     vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT>
       feature_chain;
 
   feature_chain.get<vk::PhysicalDeviceVulkan13Features>().synchronization2 = vk::True;
@@ -178,8 +191,11 @@ void Device::create_device()
   feature_chain.get<vk::PhysicalDeviceFeatures2>().features.drawIndirectFirstInstance = vk::True;
 
   feature_chain.get<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>().accelerationStructure = vk::True;
-  
+
   feature_chain.get<vk::PhysicalDeviceRayQueryFeaturesKHR>().rayQuery = vk::True;
+
+  feature_chain.get<vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT>().shaderSharedFloat32Atomics = vk::True;
+  feature_chain.get<vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT>().shaderSharedFloat32AtomicAdd = vk::True;
 
   vk::DeviceCreateInfo create_info{};
   create_info.setPNext(&feature_chain.get<vk::PhysicalDeviceFeatures2>());

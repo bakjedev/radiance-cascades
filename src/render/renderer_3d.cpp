@@ -85,6 +85,14 @@ namespace {
     uint32_t samplers_id;
   };
 
+  struct DepositPushConstant {
+    uint64_t frame_addr;
+    uint64_t ray_hit;
+    uint64_t settings;
+    uint64_t tables;
+    uint64_t bins;
+  };
+
   struct DebugRenderer {
     uint64_t line_vertices;
     uint64_t line_counter;
@@ -513,6 +521,19 @@ void Renderer3D::compile()
 
     for (const auto& ids: cascades_->get_hash_tables_ids()) {
       pass_builder.set_storage_buffer_read({.resource = {.id = ids.entries}});
+    }
+  }
+
+  {
+    auto& pass_builder = graph.add_compute_pass("Deposit")
+                             .set_storage_buffer_read({.resource = {.id = ray_hit_buffer_id_}})
+                             .set_buffer_transfer_dst({.resource = {.id = cascades_->get_probes_id()}})
+                             .set_execute([this](vk::CommandBuffer cmd) { deposit_pass(cmd); });
+
+    for (const auto& ids: cascades_->get_hash_tables_ids()) {
+      pass_builder.set_storage_buffer_read({.resource = {.id = ids.entries}});
+      pass_builder.set_storage_buffer_read({.resource = {.id = ids.keys}});
+      pass_builder.set_storage_buffer_read({.resource = {.id = ids.counter}});
     }
   }
 
@@ -1007,6 +1028,32 @@ void Renderer3D::gen_rays_pass(vk::CommandBuffer cmd)
   const uint32_t gx = (info_.window_size.first + 7) / 8;
   const uint32_t gy = (info_.window_size.second + 7) / 8;
   cmd.dispatch(gx, gy, 1);
+}
+
+void Renderer3D::deposit_pass(vk::CommandBuffer cmd)
+{
+  cmd.fillBuffer(cascades_->get_probes_buffer(), 0, vk::WholeSize, 0);
+
+  transfer_barrier(cmd);
+  context_.update_resource_tracked_state(cascades_->get_probes_id(),
+                                         {VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT});
+
+  cmd.bindPipeline(vk::PipelineBindPoint::eCompute, deposit_pipeline_.get());
+
+  const DepositPushConstant push_constant{
+      .frame_addr = frame_addr_buffer_->device_address().value() + frame_addr_size_ * current_frame_,
+      .ray_hit = ray_hit_buffer_->device_address().value(),
+      .settings = cascades_->get_settings_buffer(),
+      .tables = cascades_->get_tables_address(),
+      .bins = cascades_->get_probes_address(0),
+  };
+
+  cmd.pushConstants(pipeline_layout_.get(), vk::ShaderStageFlagBits::eAll, 0, sizeof(DepositPushConstant),
+                    &push_constant);
+
+  const uint32_t gx = (info_.window_size.second * info_.window_size.first + 63) / 64;
+  cmd.dispatch(gx, 1, 1);
 }
 
 void Renderer3D::probes_debug_pass(vk::CommandBuffer cmd)
@@ -2098,6 +2145,19 @@ void Renderer3D::create_pipelines(const RendererCreateInfo& create_info)
 
       debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(gen_rays_pipeline_.get()),
                                       "Gen Rays Pipeline");
+    }
+
+    {
+      const ComputePipelineDesc deposit_pipeline_desc{
+          .module = rays_shader_module_.get(),
+          .entry = "deposit",
+          .layout = pipeline_layout_.get(),
+      };
+
+      deposit_pipeline_ = create_compute_pipeline(device_.get(), deposit_pipeline_desc);
+
+      debug_object_names.emplace_back(vk::ObjectType::ePipeline, handle_to_uint64_t(deposit_pipeline_.get()),
+                                      "Deposit Pipeline");
     }
   }
 

@@ -26,15 +26,9 @@ void count_c0_rays(uint3 dispatchThreadID : SV_DispatchThreadID, uniform CountC0
 
     if (depth == 0.0) return;
 
-    float2 uv = (float2(local) + 0.5) / float2(size);
-    float2 ndc_xy = uv * 2.0 - 1.0;
-    float4 clip = float4(ndc_xy, depth, 1.0);
-    float4 world = mul(pc.frame_addr.frame_data.inv_view_proj, clip);
-    world.xyz /= world.w;
-    
-    float3 distance = abs(world.xyz - pc.frame_addr.frame_data.camera_pos);
-    float largest = max(distance.x, max(distance.y, distance.z));
-    uint lod = uint(ceil(max(log2(largest / pc.settings.base_lod_radius), 0)));
+    float4 world = get_world_from_depth(depth, pc.frame_addr.frame_data.inv_view_proj, local, size);
+
+    uint lod = get_lod(world.xyz, pc.frame_addr.frame_data.camera_pos, pc.settings.base_lod_radius);
 
     float spacing = calculate_spacing(pc.settings.base_spacing, 0, lod);
     Key key = encode_probe(quantize(world.xyz, spacing), lod);
@@ -223,6 +217,18 @@ Surface create_surface(Attributes att, RaySurfaceSampler sampler) {
     return surface;
 }
 
+uint find_cascade(float t, uint base_dir_res, float spacing, uint last_cascade) {
+    uint cascade = 0;
+    uint base_dirs = 2 * base_dir_res * base_dir_res;
+    float len = sqrt(float(base_dirs) / (4.0 * PI)); // length of c0 interval in cells
+    float end = len * spacing;
+    while(cascade < last_cascade && t > end) {
+        end *= 4.0;
+        cascade += 1;
+    }
+    return cascade;
+}
+
 struct SceneGeometry {
     Primitive* primitives;
     uint32_t* indices;
@@ -260,24 +266,22 @@ void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushCo
     uint2 size = uint2(pc.frame_addr.frame_data.window_width, pc.frame_addr.frame_data.window_height);
     if (any(local >= size)) return;
 
+    uint pixel_index = local.y * pc.frame_addr.frame_data.window_width + local.x;
+    RayHit* hit = pc.ray_hit + pixel_index;
+    hit.probe = uint::maxValue;
+
     int3 pixel = int3(local, 0);
     float depth = textures[pc.g_buffer.depth].Load(pixel).x;
 
     if (depth == 0.0) return;
 
-    float2 uv = (float2(local) + 0.5) / float2(size);
-    float2 ndc_xy = uv * 2.0 - 1.0;
-    float4 clip = float4(ndc_xy, depth, 1.0);
-    float4 world = mul(pc.frame_addr.frame_data.inv_view_proj, clip);
-    world.xyz /= world.w;
+    float4 world = get_world_from_depth(depth, pc.frame_addr.frame_data.inv_view_proj, local, size);
 
     float2 normal_encoded = textures[pc.g_buffer.normal].Load(pixel).xy;
     float3 normal = oct_decode(normal_encoded);
 
     float3 camera_pos = pc.frame_addr.frame_data.camera_pos;
-    float3 distance = abs(world.xyz - camera_pos);
-    float largest = max(distance.x, max(distance.y, distance.z));
-    uint lod = uint(ceil(max(log2(largest / pc.settings.base_lod_radius), 0)));
+    uint lod = get_lod(world.xyz, camera_pos, pc.settings.base_lod_radius);
 
     float spacing = calculate_spacing(pc.settings.base_spacing, 0, lod);
     Key key = encode_probe(quantize(world.xyz, spacing), lod);
@@ -305,7 +309,7 @@ void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushCo
 
     float3 radiance = 0.0;
     uint last_cascade = pc.settings.cascades - 1;
-    uint cascade = 0;
+    uint cascade;
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
         float hit_t = query.CommittedRayT();
         float2 hit_bary = query.CommittedRayBarycentrics(); // b1 & b2
@@ -349,22 +353,72 @@ void generate(uint3 dispatchThreadID : SV_DispatchThreadID, uniform RayGenPushCo
         Shadows shadows = {pc.frame_addr.cascaded_shadows, float2(local)};
         radiance = shade(surface, -dir, pc.frame_addr.frame_data, pc.frame_addr.lights_data, pc.lights, TraceBRDF(), shadows);
 
-        // length of c0 interval in cells
-        float len = sqrt(float(pc.settings.base_dirs) / (4.0 * PI));
-        float end = len * spacing;
-        while(cascade < last_cascade && hit_t > end) {
-            end *= 4.0;
-            cascade += 1;
-        }
+        cascade = find_cascade(hit_t, pc.settings.base_dir_res, spacing, last_cascade);
     } else {
         cascade = last_cascade;
     }
-
-    uint pixel_index = local.y * pc.frame_addr.frame_data.window_width + local.x;
-    RayHit* hit = pc.ray_hit + pixel_index;
 
     hit.radiance = radiance;
     hit.probe = index;
     hit.cascade = cascade;
     hit.dir = encode_dir(dir);
+}
+
+struct Bin {
+    Atomic<float> r;
+    Atomic<float> g;
+    Atomic<float> b;
+    Atomic<uint> counts; // transmittance : 16, count : 16
+}
+
+struct DepositPushConstant {
+    FrameAddresses* frame_addr;
+    RayHit* ray_hit;
+    CascadesSettings* settings;
+    HashTable* tables;
+    Bin* bins;
+}
+
+[shader("compute")]
+[numthreads(64)]
+void deposit(uint3 dispatchThreadID : SV_DispatchThreadID, uniform DepositPushConstant pc) {
+    uint local = dispatchThreadID.x;
+    uint2 size = uint2(pc.frame_addr.frame_data.window_width, pc.frame_addr.frame_data.window_height);
+    if (any(local >= size.x * size.y)) return;
+
+    RayHit* hit = pc.ray_hit + local;
+    if (hit.probe == uint::maxValue) return;
+
+    uint probe = hit.probe;
+
+    Key c0_key = pc.tables[0].get_key(probe);
+    if (c0_key == Key::maxValue) return;
+    int4 cell = decode_probe(c0_key);
+
+    for (uint i = 0; i <= hit.cascade; i++) {
+        //work
+        uint base_dirs = 2 * pc.settings.base_dir_res * pc.settings.base_dir_res;
+        uint dirs = base_dirs << (2 * i);
+        uint2 size = uint2(2 * pc.settings.base_dir_res, pc.settings.base_dir_res) << i;
+        uint dir_index = morton(quantize_dir(hit.dir, size));
+        uint bin_index = i * pc.settings.base_probes * base_dirs + probe * dirs + dir_index;
+        Bin* bin = pc.bins + bin_index;
+
+        bool final = i == hit.cascade;
+        if (final) {
+            bin.r.add(hit.radiance.r);
+            bin.g.add(hit.radiance.g);
+            bin.b.add(hit.radiance.b);
+            bin.counts.add(0x00000001); // count += 1
+        } else {
+            bin.counts.add(0x00010001); // transmittance += 1, count += 1
+        }
+
+        // go next
+        if (final) break;
+        cell = int4(cell.xyz >> 1, cell.w);
+        Key key = encode_probe(cell.xyz, cell.w);
+        probe = pc.tables[i + 1].get(key);
+        if (probe == uint::maxValue) break;
+    }
 }

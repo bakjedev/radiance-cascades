@@ -57,7 +57,7 @@ public struct CascadesSettings {
     public uint32_t base_probes;
     public float base_spacing;
     public float base_lod_radius;
-    public uint32_t base_dirs;
+    public uint base_dir_res;
 }
 
 public struct Material {
@@ -184,17 +184,33 @@ public float2 r2(uint n) {
     return float2(v >> 8) * (1.0 / 16777216.0);
 }
 
-public float3 decode_dir(float2 uv) {
-    float phi = uv.x * 2.0 * PI;
-    float z = 2.0 * uv.y - 1.0;
-    float r_sq = 1.0 - (z * z);
-    float r = r_sq > 0.0 ? sqrt(r_sq) : 0.0;
-    return float3(r * cos(phi), r * sin(phi), z);
+public float4 get_world_from_depth(float depth, float4x4 inv_view_proj, uint2 local, uint2 size) {
+    float2 uv = (float2(local) + 0.5) / float2(size);
+    float2 ndc_xy = uv * 2.0 - 1.0;
+    float4 clip = float4(ndc_xy, depth, 1.0);
+    float4 world = mul(inv_view_proj, clip);
+    world.xyz /= world.w;
+    return world;
 }
 
-public float2 encode_dir(float3 dir) {
-    return float2(
-        frac(atan2(dir.y, dir.x) / (2.0 * PI)),
-        (dir.z + 1.0) / 2.0
-    );
+public uint get_lod(float3 pos, float3 cam_pos, float radius) {
+    float3 distance = abs(pos - cam_pos);
+    float largest = max(distance.x, max(distance.y, distance.z));
+    return uint(ceil(max(log2(largest / radius), 0)));
 }
+
+public float2 next_float2_down(float2 value) {
+    return asfloat(asuint(value) - 1u);
+}
+
+//https://fgiesen.wordpress.com/2009/12/13/decoding-morton-codes/
+public uint part1by1(uint x) {
+    x &= 0x0000FFFF;
+    x = (x | (x << 8)) & 0x00FF00FF;
+    x = (x | (x << 4)) & 0x0F0F0F0F;
+    x = (x | (x << 2)) & 0x33333333;
+    x = (x | (x << 1)) & 0x55555555;
+    return x;
+}
+
+public uint morton(uint2 t) { return part1by1(t.x) | (part1by1(t.y) << 1); }

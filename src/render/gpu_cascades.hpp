@@ -45,6 +45,8 @@ public:
   [[nodiscard]] vk::Buffer get_probes_buffer() const;
   [[nodiscard]] fwrk::ResourceID get_probes_id() const;
 
+  [[nodiscard]] uint64_t get_tables_address() const;
+
   [[nodiscard]] uint32_t cascades_count() const;
 
 private:
@@ -58,6 +60,7 @@ private:
 
   std::vector<GpuHashTable> hash_tables_;
   std::vector<BufferIDs> hash_tables_ids_;
+  std::optional<Buffer> hash_tables_buffer_;
 
   std::optional<Buffer> num_rays_buffer_;
   fwrk::ResourceID num_rays_id_;
@@ -79,7 +82,7 @@ private:
     uint32_t base_probes;
     float base_spacing;
     float base_lod_radius;
-    uint32_t base_dirs;
+    uint32_t base_dir_res;
   } settings_{};
   std::optional<Buffer> settings_buffer_;
   std::optional<Buffer> settings_staging_buffer_;

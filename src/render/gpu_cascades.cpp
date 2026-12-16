@@ -64,6 +64,21 @@ void Cascades::create_hash_tables()
     ray_offsets_size += sizeof(uint32_t) * hash_table.size();
   }
 
+  hash_tables_buffer_.emplace(
+      device_->get_allocator(), device_->get(),
+      BufferDesc{}
+          .set_size(sizeof(GpuHashTable::Handle) * settings_.cascades)
+          .set_usage(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst)
+          .set_debug_name("Hash tables buffer"));
+
+  immediate_->submit([this](vk::CommandBuffer cmd) {
+    constexpr auto size = sizeof(GpuHashTable::Handle);
+    for (uint32_t i = 0; i < hash_tables_.size(); i++) {
+      const auto handle = hash_tables_[i].create_handle();
+      cmd.updateBuffer(hash_tables_buffer_->buffer(), size * i, size, &handle);
+    }
+  });
+
   num_rays_buffer_.emplace(
       device_->get_allocator(), device_->get(),
       BufferDesc{}
@@ -91,8 +106,10 @@ void Cascades::create_hash_tables()
     ray_offsets_id_ = context_->import_buffer(buffer_info, ray_offsets_buffer_->buffer());
   }
 
-  // 3 floats for fluence, 1 float for transmittance, 1 float for count, for each direction in each probe.
-  probes_size_ = sizeof(float) * 5 * settings_.base_probes * settings_.base_dirs;
+  // 3 floats for fluence, 1 32-bit uint for both transmittance and count packed together, for each direction in each
+  // probe.
+  const auto base_dirs = 2 * settings_.base_dir_res * settings_.base_dir_res;
+  probes_size_ = sizeof(float) * 4 * settings_.base_probes * base_dirs;
   probes_buffer_.emplace(
       device_->get_allocator(), device_->get(),
       BufferDesc{}
@@ -145,7 +162,7 @@ bool Cascades::update(const Renderer3DConfig& config)
   settings_version_ = config.version;
   const bool recreate_hash_tables = config.cascades.cascades != settings_.cascades ||
                                     config.cascades.base_probes != settings_.base_probes ||
-                                    config.cascades.base_dirs != settings_.base_dirs;
+                                    config.cascades.base_dir_res != settings_.base_dir_res;
   update_settings(config);
   if (recreate_hash_tables) create_hash_tables();
   return recreate_hash_tables;
@@ -202,6 +219,8 @@ vk::Buffer Cascades::get_probes_buffer() const { return probes_buffer_->buffer()
 
 fwrk::ResourceID Cascades::get_probes_id() const { return probes_id_; }
 
+uint64_t Cascades::get_tables_address() const { return hash_tables_buffer_->device_address().value(); }
+
 uint32_t Cascades::cascades_count() const { return settings_.cascades; }
 
 void Cascades::update_settings(const Renderer3DConfig& config)
@@ -210,7 +229,7 @@ void Cascades::update_settings(const Renderer3DConfig& config)
   settings_.base_probes = config.cascades.base_probes;
   settings_.base_spacing = config.cascades.base_spacing;
   settings_.base_lod_radius = config.cascades.base_lod_radius;
-  settings_.base_dirs = config.cascades.base_dirs;
+  settings_.base_dir_res = config.cascades.base_dir_res;
 
   if (!settings_staging_buffer_ || !settings_buffer_) return;
 

@@ -171,9 +171,13 @@ void UserInterface::renderer_3d_panel([[maybe_unused]] Renderer3D& renderer)
     cfg.cascades.base_lod_radius = std::max(cfg.cascades.base_lod_radius, 1.0f);
 
   {
+    const uint32_t prev = cfg.cascades.base_dir_res;
     constexpr uint32_t step = 1;
-    if (ImGui::InputScalar("Base directions", ImGuiDataType_U32, &cfg.cascades.base_dirs, &step))
-      cfg.cascades.base_dirs = std::max(cfg.cascades.base_dirs, 0u);
+    if (ImGui::InputScalar("Base direction resolution", ImGuiDataType_U32, &cfg.cascades.base_dir_res, &step)) {
+      uint32_t value = std::clamp(cfg.cascades.base_dir_res, 2u, 1024u);
+      value = value > prev ? std::bit_ceil(value) : std::bit_floor(value); // snap to powers of 2
+      cfg.cascades.base_dir_res = value;
+    }
   }
 
   ImGui::EndGroup();

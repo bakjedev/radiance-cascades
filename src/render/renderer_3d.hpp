@@ -32,7 +32,7 @@ struct Renderer3DConfig {
     uint32_t base_probes = 1 << 18;
     float base_spacing = 0.5f;
     float base_lod_radius = 10.0f;
-    uint32_t base_dirs = 32;
+    uint32_t base_dir_res = 4;
   } cascades;
 };
 
@@ -296,6 +296,7 @@ private:
   vk::UniquePipeline ray_offsets_top_pipeline_;
   vk::UniquePipeline ray_offsets_pipeline_;
   vk::UniquePipeline gen_rays_pipeline_;
+  vk::UniquePipeline deposit_pipeline_;
 
   vk::UniqueShaderModule composite_shader_module_;
   vk::UniquePipeline composite_pipeline_;
@@ -372,6 +373,7 @@ private:
   void count_rays_pass(vk::CommandBuffer cmd);
   void ray_offsets_pass(vk::CommandBuffer cmd);
   void gen_rays_pass(vk::CommandBuffer cmd);
+  void deposit_pass(vk::CommandBuffer cmd);
   void probes_debug_pass(vk::CommandBuffer cmd);
   void composite_pass(vk::CommandBuffer cmd) const;
   void probe_shading_pass(vk::CommandBuffer cmd) const;

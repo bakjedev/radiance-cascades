@@ -29,11 +29,7 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uniform PushConstant pc)
         return;
     }
 
-    float2 uv = (float2(local) + 0.5) / float2(size);
-    float2 ndc_xy = uv * 2.0 - 1.0;
-    float4 clip = float4(ndc_xy, depth, 1.0);
-    float4 world = mul(pc.frame_addr.frame_data.inv_view_proj, clip);
-    world.xyz /= world.w;
+    float4 world = get_world_from_depth(depth, pc.frame_addr.frame_data.inv_view_proj, local, size);
 
     float4 albedo = textures[pc.g_buffer.albedo].Load(pixel);
     float2 normal_encoded = textures[pc.g_buffer.normal].Load(pixel).xy;
